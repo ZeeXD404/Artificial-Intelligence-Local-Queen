@@ -1,0 +1,6 @@
+{
+  "name": "SplitBrain Edge AI",
+  "description": "Local C++ Split-Brain Edge AI combining a Looped Hadamard-1.58b language core, BPE tokenizer, POPCNT-LSH semantic bridge, and dynamic ECC-PQ-Holo memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
