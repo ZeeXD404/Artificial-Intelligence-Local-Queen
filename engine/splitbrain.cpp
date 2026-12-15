@@ -22,6 +22,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace std;
@@ -399,11 +400,20 @@ struct DynamicHoloMemory {
     static constexpr int LSH_T = 16;
     static constexpr int LSH_K = 8;
     static constexpr int LSH_B = 256;
+    static constexpr int DG_DIM = 512; // Biological Dentate Gyrus 4x sparse orthogonal expansion
 
     vector<int8_t> cb;
     vector<int8_t> holo_mem;
     vector<vector<int>> lsh_proj;
     vector<vector<vector<uint32_t>>> lsh_tbl;
+
+    // Dentate Gyrus Sparse-Engram + PPMI Neocortical Spreading + Int8 Krotov Rerank
+    unordered_map<string, vector<pair<string, float>>> ppmi_neighbors;
+    unordered_map<uint64_t, vector<uint32_t>> engram_idx;
+    vector<int8_t> dg_full_int8; // [facts.size() * DG_DIM]
+    vector<vector<float>> dg_subj_fp;
+    vector<vector<float>> dg_obj_fp;
+    vector<vector<pair<uint32_t, float>>> causal_adj; // Anisotropic 2-hop causal edges
 
     vector<FactRecord> facts;
     unordered_map<string, uint32_t> key_to_fact;
@@ -412,6 +422,244 @@ struct DynamicHoloMemory {
     int ecc_repairs_total = 0;
     int resonator_refinements_total = 0;
     int algebraic_unlearns = 0;
+
+    static uint64_t dg_splitmix64(uint64_t x) {
+        x += 0x9E3779B97F4A7C15ULL;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+        return x ^ (x >> 31);
+    }
+
+    static bool is_dg_stop(const string& w) {
+        static const unordered_set<string> stop = {
+            "the","a","an","is","are","of","to","in","on","for","with","from","by","via","and","or","as",
+            "what","how","why","when","which","who","does","do","can","about","tell","me","that","this",
+            "apa","bagaimana","mengapa","kenapa","berapa","siapa","kapan","yang","di","ke","dari","dan",
+            "untuk","dengan","pada","ini","itu","cara","kerja","apakah","gimana","jelaskan","sebutkan"
+        };
+        return stop.count(w) > 0;
+    }
+
+    static vector<string> dg_words(const string& raw) {
+        vector<string> out;
+        string s = to_lower_ascii(raw), cur;
+        for (unsigned char c : s) {
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') cur.push_back((char)c);
+            else { if (!cur.empty()) { out.push_back(cur); cur.clear(); } }
+        }
+        if (!cur.empty()) out.push_back(cur);
+        size_t n = out.size();
+        for (size_t i = 0; i < n; ++i) {
+            if (out[i].find('-') != string::npos || out[i].find('_') != string::npos) {
+                string part;
+                for (char ch : out[i]) {
+                    if (ch == '-' || ch == '_') { if (part.size() >= 2) out.push_back(part); part.clear(); }
+                    else part.push_back(ch);
+                }
+                if (part.size() >= 2) out.push_back(part);
+            }
+        }
+        return out;
+    }
+
+    static uint64_t str_hash64(const string& s) {
+        uint64_t h = 0xCBF29CE484222325ULL;
+        for (unsigned char c : s) { h ^= c; h *= 0x100000001B3ULL; }
+        return dg_splitmix64(h);
+    }
+
+    static void add_dg_sparse(vector<float>& vec, uint64_t seed, float w) {
+        for (int k = 0; k < 8; ++k) {
+            uint64_t h = dg_splitmix64(seed ^ (uint64_t)k * 0x9E3779B97F4A7C15ULL);
+            int idx = (int)(h & (DG_DIM - 1));
+            float sgn = ((h >> 20) & 1ULL) ? 1.0f : -1.0f;
+            vec[idx] += sgn * w;
+        }
+    }
+
+    static const string& canon_concept(const string& w) {
+        static const unordered_map<string, string> hub = {
+            {"bobot","weights"}, {"weights","weights"}, {"weight","weights"},
+            {"terner","ternary"}, {"ternary","ternary"},
+            {"perkalian","matmul"}, {"multiplications","matmul"}, {"multiplication","matmul"}, {"matmul","matmul"}, {"matriks","matmul"},
+            {"menghemat","footprint"}, {"hemat","footprint"}, {"pemakaian","footprint"}, {"footprint","footprint"},
+            {"memori","memory"}, {"memory","memory"}, {"ram","ram"},
+            {"menghilangkan","eliminating"}, {"eliminating","eliminating"},
+            {"mempercepat","accelerates"}, {"accelerates","accelerates"},
+            {"pembacaan","readout"}, {"readout","readout"},
+            {"memisahkan","separates"}, {"separates","separates"},
+            {"memperbaiki","repairs"}, {"memulihkan","repairs"}, {"repairs","repairs"},
+            {"tabrakan","collisions"}, {"collisions","collisions"},
+            {"pendinginan","cooling"}, {"cooling","cooling"}, {"suhu","temperature"}, {"temperature","temperature"},
+            {"ponsel","android"}, {"smartphone","android"}, {"bahasa","language"}, {"inti","core"},
+            {"eksternal","external"}, {"kuantisasi","quantized"}, {"model","models"}, {"models","models"},
+            {"berpikir","refines"}, {"rekursi","recursion"}, {"ketidakpastian","entropy"}, {"entropi","entropy"},
+            {"parafrase","paraphrasing"}, {"menyimpan","stores"}, {"fakta","facts"}, {"keunggulan","updates"},
+            {"bandwith","bandwidth"}, {"jalur","bandwidth"}, {"kompresi","ternary"}, {"menyuling","distills"}
+        };
+        auto it = hub.find(w);
+        return (it != hub.end()) ? it->second : w;
+    }
+
+    vector<uint64_t> extract_engram_keys(const string& text) const {
+        vector<uint64_t> keys;
+        for (const string& rw : dg_words(text)) {
+            if (rw.size() <= 2 || is_dg_stop(rw)) continue;
+            const string& w = canon_concept(rw);
+            keys.push_back(str_hash64("W:" + w));
+            if (w.size() >= 4) {
+                string pad = "#" + w + "#";
+                for (size_t i = 0; i + 4 <= pad.size(); ++i)
+                    keys.push_back(str_hash64("C4:" + pad.substr(i, 4)));
+            }
+        }
+        return keys;
+    }
+
+    vector<float> encode_dg_vec(const string& text, bool use_ppmi = true) const {
+        vector<float> vec(DG_DIM, 0.0f);
+        for (const string& rw : dg_words(text)) {
+            if (rw.size() <= 1 || is_dg_stop(rw)) continue;
+            const string& w = canon_concept(rw);
+            float idf = (w.size() >= 6 ? 1.6f : (w.size() >= 4 ? 1.25f : 0.9f));
+            add_dg_sparse(vec, str_hash64("W:" + w), 2.4f * idf);
+            string pad = "#" + w + "#";
+            for (size_t i = 0; i + 3 <= pad.size(); ++i)
+                add_dg_sparse(vec, str_hash64("C3:" + pad.substr(i, 3)), 0.30f);
+            for (size_t i = 0; i + 4 <= pad.size(); ++i)
+                add_dg_sparse(vec, str_hash64("C4:" + pad.substr(i, 4)), 0.50f);
+            if (use_ppmi) {
+                auto it = ppmi_neighbors.find(w);
+                if (it != ppmi_neighbors.end()) {
+                    for (const auto& nb : it->second)
+                        add_dg_sparse(vec, str_hash64("W:" + nb.first), 0.22f * min(1.5f, nb.second));
+                }
+            }
+        }
+        float n2 = 0.0f;
+        for (float x : vec) n2 += x * x;
+        float inv = 1.0f / max(1e-6f, sqrtf(n2));
+        for (float& x : vec) x *= inv;
+        return vec;
+    }
+
+    static float dg_cosine(const vector<float>& a, const vector<float>& b) {
+        if (a.size() != DG_DIM || b.size() != DG_DIM) return 0.0f;
+        float s = 0.0f;
+        for (int i = 0; i < DG_DIM; ++i) s += a[i] * b[i];
+        return s;
+    }
+
+    static void quantize_dg_int8(const vector<float>& src, int8_t* dst) {
+        float mx = 1e-6f;
+        for (float x : src) mx = max(mx, fabsf(x));
+        float sc = 127.0f / mx;
+        for (int i = 0; i < DG_DIM; ++i) dst[i] = (int8_t)llround(src[i] * sc);
+    }
+
+    void index_fact_dg(uint32_t fid) {
+        if (fid >= facts.size()) return;
+        if (dg_full_int8.size() < (size_t)(fid + 1) * DG_DIM) {
+            dg_full_int8.resize((size_t)(fid + 1) * DG_DIM, 0);
+            dg_subj_fp.resize(fid + 1);
+            dg_obj_fp.resize(fid + 1);
+            causal_adj.resize(fid + 1);
+        }
+        if (!facts[fid].active) return;
+        string ft = facts[fid].subject + " " + facts[fid].relation + " " + facts[fid].object;
+        auto fv = encode_dg_vec(ft, true);
+        quantize_dg_int8(fv, &dg_full_int8[(size_t)fid * DG_DIM]);
+        dg_subj_fp[fid] = encode_dg_vec(facts[fid].subject, true);
+        dg_obj_fp[fid] = encode_dg_vec(facts[fid].object, true);
+        for (uint64_t k : extract_engram_keys(ft)) {
+            engram_idx[k].push_back(fid);
+        }
+    }
+
+    void rebuild_dg_index(const vector<string>& extra_docs = {}) {
+        ppmi_neighbors.clear();
+        engram_idx.clear();
+        vector<string> docs = extra_docs;
+        docs.push_back("Android ponsel smartphone LPDDR5X ARM CPU memory bandwidth RAM hemat daya.");
+        docs.push_back("MatMul floating-point multiplication perkalian matriks dihilangkan oleh ternary bobot kuantisasi 1.58-bit.");
+        docs.push_back("T-MAC lookup table register cache mempercepat pembacaan bobot terner di prosesor ARM tanpa perkalian.");
+        docs.push_back("Resonator memulihkan tabrakan collision interferensi superposisi memori holografis lewat pendinginan Hopfield.");
+        docs.push_back("ECC parity chunk XOR memperbaiki kerusakan blok data pada penyimpanan 1 juta fakta.");
+        docs.push_back("Entropy threshold rekursi laten TRM berpikir lebih dalam hanya saat ketidakpastian tinggi.");
+        docs.push_back("Delta-Kalman associative memory pembaruan fakta dinamis tahan parafrase tanpa lupa katastropik.");
+        docs.push_back("UFS Flash storage membaca kluster dingin secara sekuensial agar RAM tidak penuh.");
+        docs.push_back("Split-Brain memisahkan inti bahasa ringan dari memori eksternal jangka panjang seperti hipokampus dan neokorteks.");
+        for (const auto& f : facts) {
+            if (f.active) docs.push_back(f.subject + " " + f.relation + " " + f.object);
+        }
+
+        unordered_map<string, int> df;
+        unordered_map<string, unordered_map<string, int>> cooc;
+        int total_docs = max(1, (int)docs.size());
+        for (const auto& doc : docs) {
+            auto ws = dg_words(doc);
+            unordered_set<string> uniq;
+            for (const auto& rw : ws) if (rw.size() >= 3 && !is_dg_stop(rw)) uniq.insert(canon_concept(rw));
+            for (const auto& u : uniq) df[u]++;
+            for (size_t i = 0; i < ws.size(); ++i) {
+                if (ws[i].size() < 3 || is_dg_stop(ws[i])) continue;
+                const string& wi = canon_concept(ws[i]);
+                for (size_t j = i + 1; j < min(ws.size(), i + 7); ++j) {
+                    if (ws[j].size() < 3 || is_dg_stop(ws[j])) continue;
+                    const string& wj = canon_concept(ws[j]);
+                    if (wi == wj) continue;
+                    cooc[wi][wj]++;
+                    cooc[wj][wi]++;
+                }
+            }
+        }
+        for (const auto& kv : cooc) {
+            vector<pair<string, float>> nbrs;
+            for (const auto& kv2 : kv.second) {
+                double puv = (double)kv2.second / max(1, total_docs * 5);
+                double pu = (double)df[kv.first] / total_docs;
+                double pv = (double)df[kv2.first] / total_docs;
+                double pmi = log(max(1e-9, puv / (pu * pv + 1e-9)));
+                if (pmi > 0.35) nbrs.push_back({kv2.first, (float)min(3.0, pmi)});
+            }
+            sort(nbrs.begin(), nbrs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            if (nbrs.size() > 4) nbrs.resize(4);
+            ppmi_neighbors[kv.first] = move(nbrs);
+        }
+
+        dg_full_int8.assign((size_t)facts.size() * DG_DIM, 0);
+        dg_subj_fp.assign(facts.size(), {});
+        dg_obj_fp.assign(facts.size(), {});
+        causal_adj.assign(facts.size(), {});
+        unordered_map<uint64_t, vector<uint32_t>> subj_engram_idx;
+        for (uint32_t fid = 0; fid < facts.size(); ++fid) {
+            if (!facts[fid].active) continue;
+            index_fact_dg(fid);
+            for (uint64_t k : extract_engram_keys(facts[fid].subject)) {
+                subj_engram_idx[k].push_back(fid);
+            }
+        }
+        // Sublinear O(N * avg_postings) Anisotropic 2-Hop Causal Graph Builder (top-2 out-edges, cos > 0.34)
+        for (uint32_t i = 0; i < facts.size(); ++i) {
+            if (!facts[i].active) continue;
+            unordered_set<uint32_t> cand_j;
+            for (uint64_t k : extract_engram_keys(facts[i].object)) {
+                auto it = subj_engram_idx.find(k);
+                if (it == subj_engram_idx.end() || it->second.size() > 600) continue;
+                for (uint32_t j : it->second) if (j != i) cand_j.insert(j);
+            }
+            vector<pair<float, uint32_t>> cands;
+            cands.reserve(cand_j.size());
+            for (uint32_t j : cand_j) {
+                float w = dg_cosine(dg_obj_fp[i], dg_subj_fp[j]);
+                if (w > 0.34f) cands.push_back({w, j});
+            }
+            sort(cands.rbegin(), cands.rend());
+            for (int k = 0; k < min(2, (int)cands.size()); ++k) {
+                causal_adj[i].push_back({cands[k].second, cands[k].first});
+            }
+        }
+    }
 
     void init() {
         mt19937_64 rng(20261214);
@@ -423,6 +671,12 @@ struct DynamicHoloMemory {
         for (int t = 0; t < LSH_T; ++t)
             for (int b = 0; b < LSH_K; ++b) lsh_proj[t][b] = rng() % 256;
         lsh_tbl.assign(LSH_T, vector<vector<uint32_t>>(LSH_B));
+        ppmi_neighbors.clear();
+        engram_idx.clear();
+        dg_full_int8.clear();
+        dg_subj_fp.clear();
+        dg_obj_fp.clear();
+        causal_adj.clear();
 
         facts.clear();
         key_to_fact.clear();
@@ -630,6 +884,7 @@ struct DynamicHoloMemory {
                 lsh_tbl[t][lsh_code(t, subj_bits)].push_back(fid);
             }
             holo_bind_delta(s_id, o_id, +1);
+            index_fact_dg(fid);
             return fid;
         }
 
@@ -651,6 +906,7 @@ struct DynamicHoloMemory {
             lsh_tbl[t][lsh_code(t, subj_bits)].push_back(fid);
         }
         holo_bind_delta(s_id, o_id, +1);
+        index_fact_dg(fid);
         return fid;
     }
 
@@ -669,6 +925,8 @@ struct DynamicHoloMemory {
         uint32_t fact_id;
         int hamming_dist;
         double similarity;
+        double dg_cosine;
+        bool is_causal_bridge;
     };
 
     vector<SearchHit> search_semantic(const string& query, const BPETokenizer& tok, int top_k = 3) const {
@@ -676,40 +934,126 @@ struct DynamicHoloMemory {
         text_to_256bit(query, tok, qk);
         string qlow = to_lower_ascii(query);
 
-        vector<uint8_t> seen(facts.size(), 0);
-        vector<SearchHit> hits;
+        // Dentate Gyrus 512-dim + PPMI query representation
+        auto q_dg = encode_dg_vec(query, true);
+        int8_t q_i8[DG_DIM];
+        quantize_dg_int8(q_dg, q_i8);
+        double q_i8_norm = 1e-6;
+        for (int d = 0; d < DG_DIM; ++d) q_i8_norm += (double)q_i8[d] * q_i8[d];
+        q_i8_norm = sqrt(q_i8_norm);
 
+        unordered_map<uint32_t, int> cand_votes;
+        // 1. Sublinear Sparse-Engram Inverted Index lookup
+        for (uint64_t k : extract_engram_keys(query)) {
+            auto it = engram_idx.find(k);
+            if (it == engram_idx.end() || it->second.size() > 800) continue;
+            for (uint32_t fid : it->second) {
+                if (fid < facts.size() && facts[fid].active) cand_votes[fid]++;
+            }
+        }
+        // 2. Complement with POPCNT-LSH bucket candidates
         for (int t = 0; t < LSH_T; ++t) {
             int code = lsh_code(t, qk);
             for (uint32_t fid : lsh_tbl[t][code]) {
-                if (fid >= facts.size() || seen[fid] || !facts[fid].active) continue;
-                seen[fid] = 1;
-                const uint64_t* ck = facts[fid].sem_bits;
-                int dist = __builtin_popcountll(qk[0] ^ ck[0])
-                         + __builtin_popcountll(qk[1] ^ ck[1])
-                         + __builtin_popcountll(qk[2] ^ ck[2])
-                         + __builtin_popcountll(qk[3] ^ ck[3]);
-                string slow = to_lower_ascii(facts[fid].subject);
-                if (slow.size() >= 3 && qlow.find(slow) != string::npos) dist = max(0, dist - 32);
-                hits.push_back({fid, dist, 1.0 - dist / 256.0});
+                if (fid < facts.size() && facts[fid].active && !cand_votes.count(fid)) cand_votes[fid] = 0;
+            }
+        }
+        // Small-KB guarantee: if small KB (< 512 facts) ensure full coverage of active facts
+        if (facts.size() <= 512) {
+            for (uint32_t fid = 0; fid < facts.size(); ++fid) {
+                if (facts[fid].active && !cand_votes.count(fid)) cand_votes[fid] = 0;
             }
         }
 
-        if (hits.empty()) {
-            for (uint32_t fid = 0; fid < facts.size(); ++fid) {
-                if (!facts[fid].active) continue;
-                const uint64_t* ck = facts[fid].sem_bits;
-                int dist = __builtin_popcountll(qk[0] ^ ck[0])
-                         + __builtin_popcountll(qk[1] ^ ck[1])
-                         + __builtin_popcountll(qk[2] ^ ck[2])
-                         + __builtin_popcountll(qk[3] ^ ck[3]);
-                string slow = to_lower_ascii(facts[fid].subject);
-                if (slow.size() >= 3 && qlow.find(slow) != string::npos) dist = max(0, dist - 32);
-                hits.push_back({fid, dist, 1.0 - dist / 256.0});
+        // Exact Int8 Krotov-Hopfield Rerank + Anisotropic 2-Hop Causal Diffusion
+        vector<double> dg_cos_map(facts.size(), 0.0);
+        vector<int> ham_map(facts.size(), 256);
+        vector<double> base_sim_map(facts.size(), 0.0);
+        vector<uint32_t> active_cands;
+        active_cands.reserve(cand_votes.size());
+
+        for (const auto& kv : cand_votes) {
+            uint32_t fid = kv.first;
+            active_cands.push_back(fid);
+            const uint64_t* ck = facts[fid].sem_bits;
+            int dist = __builtin_popcountll(qk[0] ^ ck[0])
+                     + __builtin_popcountll(qk[1] ^ ck[1])
+                     + __builtin_popcountll(qk[2] ^ ck[2])
+                     + __builtin_popcountll(qk[3] ^ ck[3]);
+            string slow = to_lower_ascii(facts[fid].subject);
+            bool subj_hit = (slow.size() >= 3 && qlow.find(slow) != string::npos);
+            if (subj_hit) dist = max(0, dist - 32);
+            ham_map[fid] = dist;
+
+            double cos_dg = 0.0;
+            if ((size_t)(fid + 1) * DG_DIM <= dg_full_int8.size()) {
+                const int8_t* fv = &dg_full_int8[(size_t)fid * DG_DIM];
+                double dot = 0.0, fn2 = 1e-6;
+                for (int d = 0; d < DG_DIM; ++d) {
+                    dot += (double)q_i8[d] * (double)fv[d];
+                    fn2 += (double)fv[d] * (double)fv[d];
+                }
+                cos_dg = max(0.0, dot / (q_i8_norm * sqrt(fn2)));
+            }
+            dg_cos_map[fid] = cos_dg;
+            double sim_lsh = 1.0 - dist / 256.0;
+            double sim = min(0.99, cos_dg * 1.35 + (subj_hit ? 0.16 : 0.0)
+                                 + (sim_lsh > 0.62 ? (sim_lsh - 0.62) * 0.60 : 0.0)
+                                 + min(0.12, kv.second * 0.025));
+            base_sim_map[fid] = sim;
+        }
+
+        // Sharp Anisotropic 2-Hop Causal Diffusion over Krotov Energy Landscape
+        vector<double> energy(facts.size(), 0.0);
+        if (!active_cands.empty()) {
+            double mx = -1e9, sm = 0.0;
+            for (uint32_t fid : active_cands) {
+                energy[fid] = 12.0 * dg_cos_map[fid];
+                mx = max(mx, energy[fid]);
+            }
+            for (uint32_t fid : active_cands) {
+                energy[fid] = exp(energy[fid] - mx);
+                sm += energy[fid];
+            }
+            if (sm > 0.0) for (uint32_t fid : active_cands) energy[fid] /= sm;
+        }
+        vector<double> diffused = energy;
+        vector<bool> bridged(facts.size(), false);
+        if (!causal_adj.empty()) {
+            for (uint32_t u : active_cands) {
+                if (u >= causal_adj.size() || energy[u] < 0.08 || causal_adj[u].empty()) continue;
+                double deg = 0.0;
+                for (const auto& ed : causal_adj[u]) deg += ed.second;
+                if (deg <= 1e-6) continue;
+                for (const auto& ed : causal_adj[u]) {
+                    if (ed.first >= facts.size() || !facts[ed.first].active) continue;
+                    double flow = 0.34 * energy[u] * (ed.second / deg);
+                    if (flow > 0.03 && base_sim_map[ed.first] < base_sim_map[u] * 0.85) {
+                        diffused[ed.first] += flow;
+                        if (base_sim_map[ed.first] < 0.34 && base_sim_map[u] >= 0.34) {
+                            base_sim_map[ed.first] = max(base_sim_map[ed.first], min(0.85, base_sim_map[u] * 0.82));
+                            bridged[ed.first] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        vector<SearchHit> hits;
+        hits.reserve(facts.size());
+        vector<uint8_t> added(facts.size(), 0);
+        for (uint32_t fid : active_cands) {
+            added[fid] = 1;
+            hits.push_back({fid, ham_map[fid], base_sim_map[fid], dg_cos_map[fid], bridged[fid]});
+        }
+        for (uint32_t fid = 0; fid < facts.size(); ++fid) {
+            if (!added[fid] && bridged[fid] && facts[fid].active) {
+                hits.push_back({fid, ham_map[fid], base_sim_map[fid], dg_cos_map[fid], true});
             }
         }
 
         sort(hits.begin(), hits.end(), [](const SearchHit& a, const SearchHit& b) {
+            if (fabs(a.similarity - b.similarity) > 1e-4) return a.similarity > b.similarity;
             return a.hamming_dist < b.hamming_dist;
         });
         if ((int)hits.size() > top_k) hits.resize(top_k);
@@ -815,6 +1159,7 @@ struct DynamicHoloMemory {
                 }
             }
         }
+        rebuild_dg_index();
         return true;
     }
 };
@@ -850,7 +1195,8 @@ inline void fwht(float* a, int n) {
 }
 
 static bool solve_ridge_cholesky(const vector<double>& G_in, const vector<double>& C_in,
-                                 int F, int V, double alpha, vector<float>& W_out) {
+                                 int F, int V, double alpha, vector<float>& W_out,
+                                 vector<double>* L_out = nullptr) {
     vector<double> L((size_t)F * F, 0.0);
     for (int i = 0; i < F; ++i) {
         for (int j = 0; j <= i; ++j) {
@@ -879,7 +1225,29 @@ static bool solve_ridge_cholesky(const vector<double>& G_in, const vector<double
             W_out[i * V + v] = (float)x[i];
         }
     }
+    if (L_out) *L_out = move(L);
     return true;
+}
+
+static void cholesky_inverse(const vector<double>& L, int F, vector<double>& Hinv) {
+    vector<double> Linv((size_t)F * F, 0.0);
+    for (int j = 0; j < F; ++j) {
+        Linv[(size_t)j * F + j] = 1.0 / L[(size_t)j * F + j];
+        for (int i = j + 1; i < F; ++i) {
+            double s = 0.0;
+            for (int k = j; k < i; ++k) s -= L[(size_t)i * F + k] * Linv[(size_t)k * F + j];
+            Linv[(size_t)i * F + j] = s / L[(size_t)i * F + i];
+        }
+    }
+    Hinv.assign((size_t)F * F, 0.0);
+    for (int i = 0; i < F; ++i) {
+        for (int j = i; j < F; ++j) {
+            double s = 0.0;
+            for (int k = j; k < F; ++k) s += Linv[(size_t)k * F + i] * Linv[(size_t)k * F + j];
+            Hinv[(size_t)i * F + j] = s;
+            Hinv[(size_t)j * F + i] = s;
+        }
+    }
 }
 
 struct HoloDeltaTRMCore {
@@ -892,8 +1260,10 @@ struct HoloDeltaTRMCore {
     vector<int8_t> ff_s2;      // KOOP_BLOCK Fastfood Hadamard signs #2
     vector<float> ff_gamma;    // KOOP_BLOCK Fastfood scaling
 
-    vector<double> G_mat;      // HSSM_F * HSSM_F Gram matrix
-    vector<double> C_mat;      // HSSM_F * V cross-covariance
+    vector<double> G_mat;      // HSSM_F * HSSM_F foundational Gram matrix
+    vector<double> C_mat;      // HSSM_F * V foundational cross-covariance
+    vector<double> G_stream;   // Benna-Fusi plastic stream Gram (prevents unbounded accumulation)
+    vector<double> C_stream;   // Benna-Fusi plastic stream cross-covariance
 
     // 2-Plane 1.58-bit T-MAC Packed Readout (Stored transposed [V x F_pad] for LUT cache locality!)
     // W[v, f] ≈ s0[v, g] * T0[v, f] + s1[v, g] * T1[v, f], where T0, T1 in {-1, 0, +1}
@@ -903,7 +1273,8 @@ struct HoloDeltaTRMCore {
     vector<float> W_scale0;    // V * (F_pad / HSSM_GS)
     vector<float> W_scale1;    // V * (F_pad / HSSM_GS)
 
-    double logit_temp = 0.08;
+    double logit_temp = 1.05;
+    double arb_b = 0.0, arb_s = 0.15, arb_e = 0.20; // Precision-Gated Tsallis-Hellinger Bayesian arbitration
     vector<unordered_map<uint64_t, map<int, int>>> suf_tbl;
     vector<int> uni;
     int total_toks = 0;
@@ -961,6 +1332,8 @@ struct HoloDeltaTRMCore {
 
         G_mat.assign((size_t)HSSM_F * HSSM_F, 0.0);
         C_mat.assign((size_t)HSSM_F * V, 0.0);
+        G_stream.assign((size_t)HSSM_F * HSSM_F, 0.0);
+        C_stream.assign((size_t)HSSM_F * V, 0.0);
 
         int ng_pack = F_pad / 4;
         int ng_sc = F_pad / HSSM_GS;
@@ -972,6 +1345,69 @@ struct HoloDeltaTRMCore {
         suf_tbl.assign(7, {});
         uni.assign(V, 1);
         total_toks = V;
+    }
+
+    // Rank-Safe Spectral PPMI Geometry: preserves Hadamard rank while aligning co-occurring tokens
+    void init_ppmi_spectral(const vector<vector<int>>& seqs, int iters = 1, double blend = 0.20) {
+        if (V <= 0 || seqs.empty() || iters <= 0 || blend <= 0.0) return;
+        vector<double> cooc((size_t)V * V, 0.0);
+        vector<double> marg(V, 1e-6);
+        double total_pairs = 1e-6;
+        for (const auto& s : seqs) {
+            for (size_t i = 0; i < s.size(); ++i) {
+                int u = max(0, min(V - 1, s[i]));
+                for (int d = 1; d <= 3 && i + d < s.size(); ++d) {
+                    int v = max(0, min(V - 1, s[i + d]));
+                    double w = 1.0 / (double)d;
+                    cooc[(size_t)u * V + v] += w;
+                    cooc[(size_t)v * V + u] += w;
+                    marg[u] += w;
+                    marg[v] += w;
+                    total_pairs += 2.0 * w;
+                }
+            }
+        }
+        vector<float> P((size_t)V * V, 0.0f);
+        for (int u = 0; u < V; ++u) {
+            double rsum = 0.0;
+            for (int v = 0; v < V; ++v) {
+                double c = cooc[(size_t)u * V + v];
+                if (c <= 0.0) continue;
+                double pmi = log((c * total_pairs) / (marg[u] * marg[v] + 1e-12));
+                if (pmi > 0.0) {
+                    double capped = min(5.0, pmi);
+                    P[(size_t)u * V + v] = (float)capped;
+                    rsum += capped;
+                }
+            }
+            if (rsum > 1e-9) {
+                float inv = (float)(1.0 / rsum);
+                for (int v = 0; v < V; ++v) P[(size_t)u * V + v] *= inv;
+            }
+        }
+        vector<float> nxt((size_t)V * HSSM_D);
+        float keep = (float)(1.0 - blend);
+        float mix = (float)blend;
+        for (int it = 0; it < iters; ++it) {
+            for (int u = 0; u < V; ++u) {
+                const float* pr = &P[(size_t)u * V];
+                float* dst = &nxt[(size_t)u * HSSM_D];
+                const float* src = &tok_vec[(size_t)u * HSSM_D];
+                for (int d = 0; d < HSSM_D; ++d) dst[d] = keep * src[d];
+                for (int v = 0; v < V; ++v) {
+                    float w = pr[v];
+                    if (w <= 0.0f) continue;
+                    const float* tv = &tok_vec[(size_t)v * HSSM_D];
+                    float mw = mix * w;
+                    for (int d = 0; d < HSSM_D; ++d) dst[d] += mw * tv[d];
+                }
+                float n2 = 0.0f;
+                for (int d = 0; d < HSSM_D; ++d) n2 += dst[d] * dst[d];
+                float inv = 1.0f / max(1e-6f, sqrtf(n2));
+                for (int d = 0; d < HSSM_D; ++d) dst[d] *= inv;
+            }
+            tok_vec.swap(nxt);
+        }
     }
 
     size_t tmac_bytes() const {
@@ -1111,9 +1547,63 @@ struct HoloDeltaTRMCore {
         }
     }
 
-    void accumulate_sequences(const vector<vector<int>>& seqs, double weight = 1.0) {
+    void populate_teacher(const vector<vector<int>>& seqs, double weight = 1.0) {
+        int cw = max(1, (int)llround(weight));
+        for (const auto& seq : seqs) {
+            for (size_t t = 0; t + 1 < seq.size(); ++t) {
+                int nxt = max(0, min(V - 1, seq[t + 1]));
+                uni[nxt] += cw;
+                total_toks += cw;
+                for (int ord = 1; ord <= 6; ++ord) {
+                    if ((int)t + 1 >= ord) suf_tbl[ord][hctx(seq, t, ord)][nxt] += cw;
+                }
+            }
+        }
+    }
+
+    // Leave-One-Out Smooth N-gram Teacher to prevent target memorization during KL-Logit distillation
+    void teacher_probs_loo(const vector<int>& seq, size_t end_pos, int tgt, int loo_w, vector<double>& p) const {
+        p.resize(V);
+        int denom = max(1, total_toks - loo_w);
+        double inv_denom = 1.0 / denom;
+        for (int v = 0; v < V; ++v) {
+            int u = uni[v];
+            if (v == tgt && u > loo_w) u -= loo_w;
+            p[v] = u * inv_denom;
+        }
+        for (int ord = 1; ord <= 6; ++ord) {
+            if ((int)end_pos + 1 < ord) break;
+            auto it = suf_tbl[ord].find(hctx(seq, end_pos, ord));
+            if (it == suf_tbl[ord].end()) continue;
+            int cs = 0;
+            for (const auto& kv : it->second) cs += kv.second;
+            int cs_loo = max(0, cs - loo_w);
+            if (cs_loo <= 0) continue;
+            double lam = (double)cs_loo / (cs_loo + 1.0);
+            double one_minus = 1.0 - lam;
+            for (int v = 0; v < V; ++v) p[v] *= one_minus;
+            double inv_cs = lam / cs_loo;
+            for (const auto& kv : it->second) {
+                int cnt = kv.second;
+                if (kv.first == tgt) cnt = max(0, cnt - loo_w);
+                if (cnt > 0) p[kv.first] += cnt * inv_cs;
+            }
+        }
+    }
+
+    void accumulate_sequences(const vector<vector<int>>& seqs, double weight = 1.0,
+                              bool use_kl_distill = true, int loo_w = 1,
+                              bool into_stream = false, double stream_decay = 0.85) {
+        vector<double>& G_dst = into_stream ? G_stream : G_mat;
+        vector<double>& C_dst = into_stream ? C_stream : C_mat;
+        if (into_stream) {
+            for (double& x : G_stream) x *= stream_decay;
+            for (double& x : C_stream) x *= stream_decay;
+        }
         vector<float> feat(HSSM_F);
+        vector<double> p_teach, z_tgt(V);
         State st;
+        const double kl_w = 0.72;
         for (const auto& seq : seqs) {
             fill_n(st.s_fast, HSSM_D, 0.0f);
             fill_n(st.s_mid, HSSM_D, 0.0f);
@@ -1123,18 +1613,36 @@ struct HoloDeltaTRMCore {
             for (size_t t = 0; t + 1 < seq.size(); ++t) {
                 step_state(st, seq[t], feat.data(), 1);
                 int nxt = max(0, min(V - 1, seq[t + 1]));
+                if (use_kl_distill) {
+                    teacher_probs_loo(seq, t, nxt, loo_w, p_teach);
+                    double z_mean = 0.0;
+                    for (int v = 0; v < V; ++v) {
+                        double pv = kl_w * p_teach[v] + (v == nxt ? (1.0 - kl_w) : 0.0);
+                        double lv = log(max(1e-5, pv));
+                        z_tgt[v] = lv;
+                        z_mean += lv;
+                    }
+                    z_mean /= V;
+                    for (int v = 0; v < V; ++v) z_tgt[v] -= z_mean;
+                }
                 for (int i = 0; i < HSSM_F; ++i) {
                     double fi = feat[i] * weight;
                     if (fi == 0.0) continue;
-                    C_mat[i * V + nxt] += fi;
-                    double* gr = &G_mat[i * HSSM_F];
+                    if (use_kl_distill) {
+                        double* cr = &C_dst[(size_t)i * V];
+                        for (int v = 0; v < V; ++v) cr[v] += fi * z_tgt[v];
+                    } else {
+                        C_dst[(size_t)i * V + nxt] += fi;
+                    }
+                    double* gr = &G_dst[(size_t)i * HSSM_F];
                     for (int j = i; j < HSSM_F; ++j) gr[j] += fi * feat[j];
-                }
-                int cw = max(1, (int)llround(weight));
-                uni[nxt] += cw;
-                total_toks += cw;
-                for (int ord = 1; ord <= 6; ++ord) {
-                    if ((int)t + 1 >= ord) suf_tbl[ord][hctx(seq, t, ord)][nxt] += cw;
+                    if (into_stream) {
+                        // Benna-Fusi slow structural scaffold transfer (15% anchors into deep memory)
+                        double* cm = &C_mat[(size_t)i * V];
+                        for (int v = 0; v < V; ++v) cm[v] += 0.15 * fi * (use_kl_distill ? z_tgt[v] : (v == nxt ? 1.0 : 0.0));
+                        double* gm = &G_mat[(size_t)i * HSSM_F];
+                        for (int j = i; j < HSSM_F; ++j) gm[j] += 0.15 * fi * feat[j];
+                    }
                 }
             }
         }
@@ -1163,7 +1671,6 @@ struct HoloDeltaTRMCore {
                         cnt++;
                     }
                 }
-                // Plane 0: AbsMean ternary scale (BitNet b1.58 rule!)
                 float s0 = (cnt > 0) ? max(1e-7f, absum / cnt) : 0.0f;
                 int8_t t0[HSSM_GS]{}, t1[HSSM_GS]{};
                 float res[HSSM_GS]{}, res_sum = 0.0f;
@@ -1174,7 +1681,6 @@ struct HoloDeltaTRMCore {
                     res[k] = vals[k] - qt * s0;
                     res_sum += fabsf(res[k]);
                 }
-                // Plane 1: Residual ternary refinement plane
                 float s1 = (cnt > 0) ? max(1e-7f, res_sum / cnt) : 0.0f;
                 for (int k = 0; k < HSSM_GS; ++k) {
                     float q = (s1 > 0.0f) ? (res[k] / s1) : 0.0f;
@@ -1190,6 +1696,86 @@ struct HoloDeltaTRMCore {
                     int p_idx = (st_f + k) / 4;
                     W_tmac0[(size_t)v * ng_pack + p_idx] = (uint8_t)c0;
                     W_tmac1[(size_t)v * ng_pack + p_idx] = (uint8_t)c1;
+                }
+            }
+        }
+    }
+
+    // Cholesky-GPTQ Optimal Brain Surgeon 2-Plane 1.58-bit Quantization (Zero Extra Inference Cost)
+    void quantize_tmac_2plane_gptq(const vector<float>& W_in, const vector<double>& Hinv) {
+        vector<float> W = W_in;
+        int ng_pack = F_pad / 4;
+        int ng_sc = F_pad / HSSM_GS;
+        W_tmac0.assign((size_t)V * ng_pack, 40);
+        W_tmac1.assign((size_t)V * ng_pack, 40);
+        W_scale0.assign((size_t)V * ng_sc, 0.0f);
+        W_scale1.assign((size_t)V * ng_sc, 0.0f);
+
+        for (int g = 0; g < ng_sc; ++g) {
+            int st = g * HSSM_GS;
+            int end = min(HSSM_F, st + HSSM_GS);
+            int cnt = end - st;
+            if (cnt <= 0) break;
+
+            vector<float> s0(V, 0.0f), s1(V, 0.0f);
+            for (int v = 0; v < V; ++v) {
+                float ab = 0.0f;
+                for (int k = 0; k < cnt; ++k) ab += fabsf(W[(size_t)(st + k) * V + v]);
+                s0[v] = max(1e-7f, ab / cnt);
+                float rs = 0.0f;
+                for (int k = 0; k < cnt; ++k) {
+                    float w = W[(size_t)(st + k) * V + v];
+                    int qt = (w / s0[v] > 0.5f) ? 1 : ((w / s0[v] < -0.5f) ? -1 : 0);
+                    rs += fabsf(w - qt * s0[v]);
+                }
+                s1[v] = max(1e-7f, rs / cnt);
+                W_scale0[(size_t)v * ng_sc + g] = s0[v];
+                W_scale1[(size_t)v * ng_sc + g] = s1[v];
+            }
+
+            vector<int8_t> t0_blk((size_t)V * HSSM_GS, 0), t1_blk((size_t)V * HSSM_GS, 0);
+            vector<double> E_blk((size_t)cnt * V, 0.0);
+
+            for (int k = 0; k < cnt; ++k) {
+                int f = st + k;
+                double d_inv = max(1e-12, Hinv[(size_t)f * HSSM_F + f]);
+                for (int v = 0; v < V; ++v) {
+                    float w = W[(size_t)f * V + v];
+                    int t0 = (w / s0[v] > 0.5f) ? 1 : ((w / s0[v] < -0.5f) ? -1 : 0);
+                    float r0 = w - t0 * s0[v];
+                    int t1 = (r0 / s1[v] > 0.5f) ? 1 : ((r0 / s1[v] < -0.5f) ? -1 : 0);
+                    float q = t0 * s0[v] + t1 * s1[v];
+                    t0_blk[(size_t)v * HSSM_GS + k] = (int8_t)t0;
+                    t1_blk[(size_t)v * HSSM_GS + k] = (int8_t)t1;
+                    double err = (w - q) / d_inv;
+                    E_blk[(size_t)k * V + v] = err;
+                    for (int k2 = k + 1; k2 < cnt; ++k2) {
+                        W[(size_t)(st + k2) * V + v] -= (float)(err * Hinv[(size_t)f * HSSM_F + (st + k2)]);
+                    }
+                }
+            }
+
+            for (int v = 0; v < V; ++v) {
+                const int8_t* t0v = &t0_blk[(size_t)v * HSSM_GS];
+                const int8_t* t1v = &t1_blk[(size_t)v * HSSM_GS];
+                for (int k = 0; k < HSSM_GS; k += 4) {
+                    int c0 = (t0v[k] + 1) + (t0v[k+1] + 1) * 3 + (t0v[k+2] + 1) * 9 + (t0v[k+3] + 1) * 27;
+                    int c1 = (t1v[k] + 1) + (t1v[k+1] + 1) * 3 + (t1v[k+2] + 1) * 9 + (t1v[k+3] + 1) * 27;
+                    int p_idx = (st + k) / 4;
+                    W_tmac0[(size_t)v * ng_pack + p_idx] = (uint8_t)c0;
+                    W_tmac1[(size_t)v * ng_pack + p_idx] = (uint8_t)c1;
+                }
+            }
+
+            if (end < HSSM_F) {
+                for (int f2 = end; f2 < HSSM_F; ++f2) {
+                    for (int k = 0; k < cnt; ++k) {
+                        double h = Hinv[(size_t)(st + k) * HSSM_F + f2];
+                        if (fabs(h) < 1e-15) continue;
+                        const double* er = &E_blk[(size_t)k * V];
+                        float* w2 = &W[(size_t)f2 * V];
+                        for (int v = 0; v < V; ++v) w2[v] -= (float)(er[v] * h);
+                    }
                 }
             }
         }
@@ -1237,19 +1823,24 @@ struct HoloDeltaTRMCore {
         }
     }
 
-    void solve_analytic(double alpha = 5.0, const vector<vector<int>>* cal_seqs = nullptr) {
-        for (int i = 0; i < HSSM_F; ++i)
-            for (int j = 0; j < i; ++j) G_mat[i * HSSM_F + j] = G_mat[j * HSSM_F + i];
-
-        vector<float> W_fp32;
-        solve_ridge_cholesky(G_mat, C_mat, HSSM_F, V, alpha, W_fp32);
-        quantize_tmac_2plane(W_fp32);
+    void solve_analytic(double alpha = 18.0, const vector<vector<int>>* cal_seqs = nullptr) {
+        for (int i = 0; i < HSSM_F; ++i) {
+            for (int j = 0; j < i; ++j) {
+                G_mat[(size_t)i * HSSM_F + j] = G_mat[(size_t)j * HSSM_F + i];
+                G_stream[(size_t)i * HSSM_F + j] = G_stream[(size_t)j * HSSM_F + i];
+            }
+        }
+        vector<double> G_eff(G_mat.size()), C_eff(C_mat.size());
+        for (size_t i = 0; i < G_eff.size(); ++i) G_eff[i] = G_mat[i] + G_stream[i];
+        for (size_t i = 0; i < C_eff.size(); ++i) C_eff[i] = C_mat[i] + C_stream[i];
 
         if (cal_seqs && !cal_seqs->empty()) {
+            vector<vector<float>> cal_feats;
+            vector<int> cal_tgts, cal_mo;
+            vector<vector<double>> cal_ng_sqrt;
+            vector<double> cal_h_ng;
             vector<float> feat(HSSM_F);
             State st;
-            vector<vector<float>> raw;
-            vector<int> tgts;
             int lim = min((int)cal_seqs->size(), 60);
             for (int s = 0; s < lim; ++s) {
                 fill_n(st.s_fast, HSSM_D, 0.0f);
@@ -1257,30 +1848,126 @@ struct HoloDeltaTRMCore {
                 fill_n(st.s_slow, HSSM_D, 0.0f);
                 fill_n(st.z_lat, HSSM_D, 0.0f);
                 st.prev1 = st.prev2 = 0;
+                vector<int> ctx;
                 for (size_t t = 0; t + 1 < (*cal_seqs)[s].size(); ++t) {
+                    ctx.push_back((*cal_seqs)[s][t]);
                     step_state(st, (*cal_seqs)[s][t], feat.data(), 1);
-                    vector<float> lg;
-                    tmac_logits(feat.data(), lg);
-                    raw.push_back(move(lg));
-                    tgts.push_back(max(0, min(V - 1, (*cal_seqs)[s][t + 1])));
-                }
-            }
-            if (!raw.empty()) {
-                double best_t = 0.08, best_ce = 1e9;
-                for (double T : {0.04, 0.06, 0.08, 0.12, 0.18}) {
-                    double ce = 0.0;
-                    for (size_t k = 0; k < raw.size(); ++k) {
-                        float mx = -1e9f;
-                        for (int v = 0; v < V; ++v) mx = max(mx, (float)(raw[k][v] / T));
-                        double sm = 0.0;
-                        for (int v = 0; v < V; ++v) sm += exp(raw[k][v] / T - mx);
-                        ce += -log(exp(raw[k][tgts[k]] / T - mx) / sm + 1e-9);
+                    cal_feats.push_back(feat);
+                    cal_tgts.push_back(max(0, min(V - 1, (*cal_seqs)[s][t + 1])));
+
+                    vector<double> p_s(V);
+                    for (int v = 0; v < V; ++v) p_s[v] = (double)uni[v] / total_toks;
+                    int m = 0;
+                    size_t ep = ctx.size() - 1;
+                    for (int ord = 1; ord <= 6; ++ord) {
+                        if ((int)ctx.size() < ord) break;
+                        auto it = suf_tbl[ord].find(hctx(ctx, ep, ord));
+                        if (it != suf_tbl[ord].end()) {
+                            int cs = 0; for (const auto& kv : it->second) cs += kv.second;
+                            m = ord;
+                            double lam = (double)cs / (cs + 1.0);
+                            for (int v = 0; v < V; ++v) p_s[v] *= (1.0 - lam);
+                            for (const auto& kv : it->second) p_s[kv.first] += lam * kv.second / cs;
+                        }
                     }
-                    ce /= raw.size();
-                    if (ce < best_ce) { best_ce = ce; best_t = T; }
+                    double hn = 0.0;
+                    vector<double> sq(V);
+                    for (int v = 0; v < V; ++v) {
+                        if (p_s[v] > 1e-9) hn -= p_s[v] * log(p_s[v]);
+                        sq[v] = sqrt(p_s[v] + 1e-12);
+                    }
+                    cal_mo.push_back(m);
+                    cal_h_ng.push_back(hn);
+                    cal_ng_sqrt.push_back(move(sq));
                 }
-                logit_temp = best_t;
             }
+            if (!cal_feats.empty()) {
+                double best_ce = 1e9, best_t = 1.05;
+                vector<float> best_W;
+                vector<double> best_Hinv;
+                vector<double> alphas = {max(10.0, alpha * 0.40), max(14.0, alpha * 0.65), alpha};
+                for (double cand_a : alphas) {
+                    vector<float> W_cand;
+                    vector<double> L, Hinv;
+                    if (!solve_ridge_cholesky(G_eff, C_eff, HSSM_F, V, cand_a, W_cand, &L)) continue;
+                    cholesky_inverse(L, HSSM_F, Hinv);
+                    quantize_tmac_2plane_gptq(W_cand, Hinv);
+                    vector<vector<float>> raw(cal_feats.size());
+                    for (size_t k = 0; k < cal_feats.size(); ++k) tmac_logits(cal_feats[k].data(), raw[k]);
+                    for (double T : {0.90, 1.05, 1.25}) {
+                        double ce = 0.0;
+                        for (size_t k = 0; k < raw.size(); ++k) {
+                            float mx = -1e9f;
+                            for (int v = 0; v < V; ++v) mx = max(mx, (float)(raw[k][v] / T));
+                            double sm = 0.0;
+                            for (int v = 0; v < V; ++v) sm += exp(raw[k][v] / T - mx);
+                            ce += -log(exp(raw[k][cal_tgts[k]] / T - mx) / sm + 1e-9);
+                        }
+                        ce /= raw.size();
+                        if (ce < best_ce) {
+                            best_ce = ce; best_t = T;
+                            best_W = move(W_cand); best_Hinv = move(Hinv);
+                        }
+                    }
+                }
+                if (!best_W.empty()) {
+                    quantize_tmac_2plane_gptq(best_W, best_Hinv);
+                    vector<vector<float>> raw(cal_feats.size());
+                    for (size_t k = 0; k < cal_feats.size(); ++k) tmac_logits(cal_feats[k].data(), raw[k]);
+
+                    // Jointly calibrate Precision-Gated Tsallis-Hellinger Arbitration (T, b, s, e) on cal_seqs
+                    double best_joint = 1e9, jb = 0.0, js = 0.15, je = 0.20, jT = best_t;
+                    for (double T : {0.95, 1.15, 1.35, 1.55}) {
+                        vector<vector<double>> ph_sq(raw.size(), vector<double>(V));
+                        vector<double> hh(raw.size(), 0.0);
+                        for (size_t k = 0; k < raw.size(); ++k) {
+                            float mx = -1e9f;
+                            for (int v = 0; v < V; ++v) mx = max(mx, (float)(raw[k][v] / T));
+                            double sm = 0.0;
+                            vector<double> p(V);
+                            for (int v = 0; v < V; ++v) { p[v] = exp(raw[k][v] / T - mx); sm += p[v]; }
+                            double ent = 0.0;
+                            for (int v = 0; v < V; ++v) {
+                                p[v] /= sm;
+                                if (p[v] > 1e-9) ent -= p[v] * log(p[v]);
+                                ph_sq[k][v] = sqrt(p[v] + 1e-12);
+                            }
+                            hh[k] = ent;
+                        }
+                        for (double b : {0.0, 0.15, 0.30}) for (double s : {0.10, 0.20, 0.30}) for (double e : {0.10, 0.20, 0.35}) {
+                            double ce = 0.0;
+                            for (size_t k = 0; k < raw.size(); ++k) {
+                                double z = -1.2 + b * 2.0 + s * max(0, cal_mo[k] - 1) * 1.5 + e * (hh[k] - cal_h_ng[k]);
+                                double wn = 1.0 / (1.0 + exp(-z));
+                                double w1 = 1.0 - wn;
+                                double Z = 0.0, pt = 0.0;
+                                const double* a = ph_sq[k].data();
+                                const double* c = cal_ng_sqrt[k].data();
+                                int tgt = cal_tgts[k];
+                                for (int v = 0; v < V; ++v) {
+                                    double u = w1 * a[v] + wn * c[v];
+                                    double val = u * u;
+                                    Z += val;
+                                    if (v == tgt) pt = val;
+                                }
+                                ce += -log(pt / max(1e-12, Z) + 1e-9);
+                            }
+                            ce /= raw.size();
+                            if (ce < best_joint) {
+                                best_joint = ce; jT = T; jb = b; js = s; je = e;
+                            }
+                        }
+                    }
+                    logit_temp = jT; arb_b = jb; arb_s = js; arb_e = je;
+                    return;
+                }
+            }
+        }
+        vector<float> W_fp32;
+        vector<double> L, Hinv;
+        if (solve_ridge_cholesky(G_eff, C_eff, HSSM_F, V, alpha, W_fp32, &L)) {
+            cholesky_inverse(L, HSSM_F, Hinv);
+            quantize_tmac_2plane_gptq(W_fp32, Hinv);
         }
     }
 
@@ -1365,6 +2052,7 @@ struct HoloDeltaTRMCore {
 
         vector<double> p_s(V);
         for (int v = 0; v < V; ++v) p_s[v] = (double)uni[v] / total_toks;
+        int max_ord = 0;
         size_t end_pos = ctx.size() - 1;
         for (int ord = 1; ord <= 6; ++ord) {
             if ((int)ctx.size() < ord) break;
@@ -1372,15 +2060,31 @@ struct HoloDeltaTRMCore {
             if (it != suf_tbl[ord].end()) {
                 int cs = 0;
                 for (const auto& kv : it->second) cs += kv.second;
+                max_ord = ord;
                 double lam = (double)cs / (cs + 1.0);
                 for (int v = 0; v < V; ++v) p_s[v] *= (1.0 - lam);
                 for (const auto& kv : it->second) p_s[kv.first] += lam * kv.second / cs;
             }
         }
 
-        const double w_holo = 0.34;
+        // Precision-Gated Tsallis-Hellinger (q=0.50) Basal-Ganglia Arbitration
+        double h_holo = 0.0, h_ng = 0.0;
+        for (int v = 0; v < V; ++v) {
+            if (p_h[v] > 1e-9) h_holo -= p_h[v] * log(p_h[v]);
+            if (p_s[v] > 1e-9) h_ng -= p_s[v] * log(p_s[v]);
+        }
+        double z_arb = -1.2 + arb_b * 2.0 + arb_s * max(0, max_ord - 1) * 1.5 + arb_e * (h_holo - h_ng);
+        double w_ng = 1.0 / (1.0 + exp(-z_arb));
+        double w_h = 1.0 - w_ng;
         vector<double> p(V);
-        for (int v = 0; v < V; ++v) p[v] = w_holo * p_h[v] + (1.0 - w_holo) * p_s[v];
+        double z_norm = 0.0;
+        for (int v = 0; v < V; ++v) {
+            double u = w_h * sqrt(p_h[v] + 1e-12) + w_ng * sqrt(p_s[v] + 1e-12);
+            p[v] = u * u;
+            z_norm += p[v];
+        }
+        double inv_zn = 1.0 / max(1e-12, z_norm);
+        for (int v = 0; v < V; ++v) p[v] *= inv_zn;
 
         if (use_fast) {
             // 1. Continuous Gated Delta-Kalman Retrieval (paraphrase & state resilient)
@@ -1512,11 +2216,14 @@ struct HoloDeltaTRMCore {
     bool save(const string& path) const {
         ofstream f(path, ios::binary);
         if (!f) return false;
-        const char magic[8] = {'H','S','S','M','0','0','0','2'};
+        const char magic[8] = {'H','S','S','M','0','0','0','5'};
         f.write(magic, 8);
         f.write((char*)&V, sizeof(V));
         f.write((char*)&F_pad, sizeof(F_pad));
         f.write((char*)&logit_temp, sizeof(logit_temp));
+        f.write((char*)&arb_b, sizeof(arb_b));
+        f.write((char*)&arb_s, sizeof(arb_s));
+        f.write((char*)&arb_e, sizeof(arb_e));
         f.write((char*)&total_toks, sizeof(total_toks));
         f.write((char*)tok_vec.data(), tok_vec.size() * sizeof(float));
         f.write((char*)W_rec.data(), W_rec.size() * sizeof(float));
@@ -1526,6 +2233,8 @@ struct HoloDeltaTRMCore {
         f.write((char*)ff_gamma.data(), ff_gamma.size() * sizeof(float));
         f.write((char*)G_mat.data(), G_mat.size() * sizeof(double));
         f.write((char*)C_mat.data(), C_mat.size() * sizeof(double));
+        f.write((char*)G_stream.data(), G_stream.size() * sizeof(double));
+        f.write((char*)C_stream.data(), C_stream.size() * sizeof(double));
         f.write((char*)W_tmac0.data(), W_tmac0.size());
         f.write((char*)W_tmac1.data(), W_tmac1.size());
         f.write((char*)W_scale0.data(), W_scale0.size() * sizeof(float));
@@ -1554,13 +2263,20 @@ struct HoloDeltaTRMCore {
         if (!f) return false;
         char magic[8]{};
         f.read(magic, 8);
-        if (memcmp(magic, "HSSM0002", 8) != 0) return false;
+        bool is_v5 = (memcmp(magic, "HSSM0005", 8) == 0);
+        bool is_v4 = (memcmp(magic, "HSSM0004", 8) == 0);
+        if (!is_v5 && !is_v4) return false;
         int v_in = 0, fpad_in = 0;
         f.read((char*)&v_in, sizeof(v_in));
         f.read((char*)&fpad_in, sizeof(fpad_in));
         if (v_in <= 0 || v_in > 30000 || fpad_in != ((HSSM_F + HSSM_GS - 1) / HSSM_GS) * HSSM_GS) return false;
         init(v_in);
         f.read((char*)&logit_temp, sizeof(logit_temp));
+        if (is_v5) {
+            f.read((char*)&arb_b, sizeof(arb_b));
+            f.read((char*)&arb_s, sizeof(arb_s));
+            f.read((char*)&arb_e, sizeof(arb_e));
+        }
         f.read((char*)&total_toks, sizeof(total_toks));
         f.read((char*)tok_vec.data(), tok_vec.size() * sizeof(float));
         f.read((char*)W_rec.data(), W_rec.size() * sizeof(float));
@@ -1570,6 +2286,8 @@ struct HoloDeltaTRMCore {
         f.read((char*)ff_gamma.data(), ff_gamma.size() * sizeof(float));
         f.read((char*)G_mat.data(), G_mat.size() * sizeof(double));
         f.read((char*)C_mat.data(), C_mat.size() * sizeof(double));
+        f.read((char*)G_stream.data(), G_stream.size() * sizeof(double));
+        f.read((char*)C_stream.data(), C_stream.size() * sizeof(double));
         f.read((char*)W_tmac0.data(), W_tmac0.size());
         f.read((char*)W_tmac1.data(), W_tmac1.size());
         f.read((char*)W_scale0.data(), W_scale0.size() * sizeof(float));
@@ -1699,10 +2417,31 @@ struct SplitBrainEngine {
             "Answer: Rekursi laten hanya aktif saat entropi prediksi tinggi sehingga token mudah selesai dalam satu langkah cepat.\n"
             "Context: Annealed Resonator repairs superposed holographic bank collisions via coupled Hopfield cooling.\n"
             "Question: Bagaimana Resonator mengatasi tabrakan memori?\n"
-            "Answer: Annealed Resonator melakukan pembersihan iteratif terkopel dengan pendinginan suhu untuk memulihkan vektor asli.\n";
+            "Answer: Annealed Resonator melakukan pembersihan iteratif terkopel dengan pendinginan suhu untuk memulihkan vektor asli.\n"
+            "Context: ASKD distills Leave-One-Out smoothed Fisher KL-Logits into closed-form Ridge without backpropagation.\n"
+            "Question: Bagaimana metode pra-pelatihan ASKD bekerja tanpa backpropagation?\n"
+            "Answer: ASKD menyuling probabilitas distribusi halus LOO menjadi target KL-Logit analitik lalu diselesaikan satu langkah lewat Cholesky Ridge.\n"
+            "Context: Rank-Safe Spectral PPMI aligns token vectors using co-occurrence geometry without collapsing orthogonal reservoir rank.\n"
+            "Question: Why use Rank-Safe Spectral PPMI with one iteration?\n"
+            "Answer: One iteration blends distributional co-occurrence semantics while preserving high orthogonal Hadamard reservoir rank.\n"
+            "Context: Android LPDDR5X memory bandwidth limits dense FP16 autoregressive decoding on edge devices.\n"
+            "Question: Why is 1.58-bit ternary readout essential for Android inference?\n"
+            "Answer: Packing four ternary weights per byte cuts LPDDR5X traffic and replaces multiplications with register table lookups.\n"
+            "Context: Continuous Gated Delta-Kalman applies decay before adding orthogonalized error corrections into S_t.\n"
+            "Question: Mengapa sistem harus melakukan decay sebelum menulis fakta baru?\n"
+            "Answer: Decay menghapus interferensi memori lama secara terkendali agar penulisan koreksi delta tetap stabil tanpa lupa katastropik.\n"
+            "Context: Held-out validation temperature calibration tunes logit sharpness outside the training split.\n"
+            "Question: Mengapa kalibrasi suhu dilakukan di data validasi terpisah?\n"
+            "Answer: Kalibrasi di data terpisah mencegah bias hafalan sampel latih dan menghasilkan probabilitas token yang akurat.\n"
+            "Context: Algebraic subtraction from int8 holographic banks deletes outdated facts in constant O(1) time.\n"
+            "Question: How does Split-Brain unlearn an obsolete fact?\n"
+            "Answer: It unbinds and subtracts the exact role-filler vector from the holographic superposition and clears the index entry.\n"
+            "Context: Fastfood Koopman transforms state vectors into 512 orthogonal Fourier cos and sin observables in O(D log D).\n"
+            "Question: Apa fungsi Fastfood Koopman di inti state-space?\n"
+            "Answer: Fastfood Koopman mengangkat dinamika nonlinier state menjadi fitur Fourier linier sehingga mudah dipisahkan oleh Ridge analitik.\n";
     }
 
-    void train_from_scratch(double ridge_alpha = 12.0) {
+    void train_from_scratch(double ridge_alpha = 36.0) {
         auto t0 = chrono::high_resolution_clock::now();
 
         string disk_corpus;
@@ -1737,22 +2476,36 @@ struct SplitBrainEngine {
 
         vector<vector<int>> qa_seqs = parse_qa_blocks(qa_corpus);
         auto disk_ids = tok.encode(disk_corpus, false, false);
-        size_t split_pt = (disk_ids.size() * 8) / 10;
+        size_t split_val = (disk_ids.size() * 72) / 100;
+        size_t split_test = (disk_ids.size() * 80) / 100;
 
-        vector<vector<int>> train_seqs, unseen_prose;
-        for (size_t pos = 0; pos + 40 <= split_pt; pos += 32) {
+        vector<vector<int>> train_seqs, val_cal, unseen_prose;
+        for (size_t pos = 0; pos + 40 <= split_val; pos += 32) {
             train_seqs.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
         }
-        for (size_t pos = split_pt; pos + 40 <= disk_ids.size(); pos += 32) {
+        for (size_t pos = split_val; pos + 40 <= split_test; pos += 32) {
+            val_cal.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
+        }
+        for (size_t pos = split_test; pos + 40 <= disk_ids.size(); pos += 32) {
             unseen_prose.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
         }
 
         lm.init(tok.vocab_size, 20261215);
-        lm.accumulate_sequences(train_seqs, 1.0);
-        if (!qa_seqs.empty()) {
-            lm.accumulate_sequences(qa_seqs, 4.0);
-        }
-        lm.solve_analytic(ridge_alpha, &train_seqs);
+
+        vector<vector<int>> ppmi_seqs = train_seqs;
+        ppmi_seqs.insert(ppmi_seqs.end(), qa_seqs.begin(), qa_seqs.end());
+        lm.init_ppmi_spectral(ppmi_seqs, 1, 0.20);
+
+        // Pass 1: Populate full teacher counts before LOO KL-Logit distillation
+        lm.populate_teacher(train_seqs, 1.0);
+        if (!qa_seqs.empty()) lm.populate_teacher(qa_seqs, 4.0);
+
+        // Pass 2: ASKD LOO KL-Logit analytic distillation
+        lm.accumulate_sequences(train_seqs, 1.0, true, 1);
+        if (!qa_seqs.empty()) lm.accumulate_sequences(qa_seqs, 4.0, true, 4);
+
+        lm.solve_analytic(ridge_alpha, val_cal.empty() ? &train_seqs : &val_cal);
+        mem.rebuild_dg_index({qa_corpus, disk_corpus});
 
         auto t1 = chrono::high_resolution_clock::now();
         last_unseen_ppl = unseen_prose.empty() ? 1.0 : lm.eval_ppl(unseen_prose);
@@ -1786,7 +2539,7 @@ struct SplitBrainEngine {
             }
             return true;
         }
-        train_from_scratch(12.0);
+        train_from_scratch(36.0);
         return false;
     }
 
@@ -1794,9 +2547,101 @@ struct SplitBrainEngine {
         if (fid >= mem.facts.size() || !mem.facts[fid].active) return;
         auto seqs = parse_qa_blocks(build_fact_qa_corpus(mem.facts[fid]));
         if (seqs.empty()) return;
-        lm.accumulate_sequences(seqs, 3.0);
-        lm.solve_analytic(12.0);
+        lm.populate_teacher(seqs, 3.0);
+        lm.accumulate_sequences(seqs, 3.0, true, 3, true, 0.85);
+        lm.solve_analytic(18.0, nullptr);
+        mem.rebuild_dg_index({bilingual_dialogue_corpus()});
         save_all();
+    }
+
+    static string trim_ws(const string& s) {
+        size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == string::npos) return "";
+        size_t b = s.find_last_not_of(" \t\r\n");
+        return s.substr(a, b - a + 1);
+    }
+
+    // Autonomous Raw-Text -> Relational Fact Extractor + SWR Sleep Consolidation (Zero Forgetting)
+    int consolidate_raw_text(const string& raw_text, double& ms_out) {
+        auto t0 = chrono::high_resolution_clock::now();
+        vector<string> sentences;
+        string cur;
+        for (char c : raw_text) {
+            if (c == '.' || c == '\n' || c == '!' || c == ';') {
+                string t = trim_ws(cur);
+                if (t.size() >= 14) sentences.push_back(t);
+                cur.clear();
+            } else {
+                cur.push_back(c);
+            }
+        }
+        if (trim_ws(cur).size() >= 14) sentences.push_back(trim_ws(cur));
+
+        static const vector<string> pivots = {
+            " -> ", " uses ", " menggunakan ", " achieves ", " mencapai ", " accelerates ", " mempercepat ",
+            " updates ", " memperbarui ", " stores ", " menyimpan ", " separates ", " memisahkan ",
+            " converts ", " mengubah ", " causes ", " menyebabkan ", " triggers ", " memicu ",
+            " enables ", " memungkinkan ", " prevents ", " mencegah ", " explains ", " menjelaskan ",
+            " governs ", " mengatur ", " transfers ", " mentransfer ", " adalah ", " merupakan ",
+            " is ", " are ", " has ", " memiliki ", " combines ", " menggabungkan "
+        };
+
+        int extracted = 0;
+        ostringstream new_qa;
+        for (const string& sent : sentences) {
+            string low = to_lower_ascii(sent);
+            string subj, rel, obj;
+            for (const string& piv : pivots) {
+                size_t pos = low.find(piv);
+                if (pos != string::npos && pos >= 3 && pos + piv.size() + 3 <= sent.size()) {
+                    subj = trim_ws(sent.substr(0, pos));
+                    rel = trim_ws(piv);
+                    if (rel == "->") rel = "leads_to";
+                    obj = trim_ws(sent.substr(pos + piv.size()));
+                    break;
+                }
+            }
+            if (subj.empty()) {
+                // Fallback clause split on 2nd space boundary
+                size_t sp1 = sent.find(' ');
+                size_t sp2 = (sp1 != string::npos) ? sent.find(' ', sp1 + 1) : string::npos;
+                size_t sp3 = (sp2 != string::npos) ? sent.find(' ', sp2 + 1) : string::npos;
+                if (sp2 != string::npos && sp3 != string::npos && sp3 + 4 < sent.size()) {
+                    subj = trim_ws(sent.substr(0, sp2));
+                    rel = trim_ws(sent.substr(sp2 + 1, sp3 - sp2 - 1));
+                    obj = trim_ws(sent.substr(sp3 + 1));
+                }
+            }
+            if (!subj.empty() && !rel.empty() && !obj.empty()) {
+                uint32_t fid = mem.upsert_fact(subj, rel, obj, tok);
+                new_qa << build_fact_qa_corpus(mem.facts[fid]);
+                extracted++;
+            }
+        }
+
+        // SWR Sleep Consolidation: interleaved replay of existing schemas + new knowledge stream
+        auto new_seqs = parse_qa_blocks(new_qa.str());
+        if (!raw_text.empty()) {
+            auto raw_ids = tok.encode(raw_text, true, true);
+            for (size_t p = 0; p < raw_ids.size(); p += 48) {
+                size_t end_p = min(raw_ids.size(), p + 56);
+                if (end_p - p >= 6) new_seqs.emplace_back(raw_ids.begin() + p, raw_ids.begin() + end_p);
+            }
+        }
+        auto replay_seqs = parse_qa_blocks(bilingual_dialogue_corpus());
+        if (!new_seqs.empty()) {
+            lm.populate_teacher(new_seqs, 2.0);
+            lm.accumulate_sequences(new_seqs, 2.0, true, 2, true, 0.85);
+            if (!replay_seqs.empty()) {
+                lm.accumulate_sequences(replay_seqs, 0.25, true, 1, true, 1.0);
+            }
+            lm.solve_analytic(18.0, nullptr);
+        }
+        mem.rebuild_dg_index({raw_text, bilingual_dialogue_corpus()});
+        save_all();
+        auto t1 = chrono::high_resolution_clock::now();
+        ms_out = chrono::duration<double, milli>(t1 - t0).count();
+        return extracted;
     }
 
     string handle_command(const string& req) {
@@ -1806,7 +2651,7 @@ struct SplitBrainEngine {
             ostringstream out;
             out << fixed << setprecision(2);
             out << "{\"ok\":true"
-                << ",\"arch\":\"Holo-Delta-TRM + Fastfood Koopman + 2-Plane T-MAC LUT\""
+                << ",\"arch\":\"Holo-Delta-TRM + Fastfood Koopman + ASKD + Cholesky-GPTQ + Tsallis-Bayes + DG-Krotov + Benna-Fusi\""
                 << ",\"vocabSize\":" << tok.vocab_size
                 << ",\"bpeMerges\":" << tok.merges.size()
                 << ",\"loopCount\":" << TRM_MAX_LOOPS
@@ -1892,8 +2737,8 @@ struct SplitBrainEngine {
         if (cmd == "retrain") {
             double alpha = json_get_double(req, "alpha", 0.0);
             if (alpha <= 0.0) {
-                int steps = json_get_int(req, "steps", 300);
-                alpha = max(1.0, min(20.0, steps / 50.0));
+                int steps = json_get_int(req, "steps", 360);
+                alpha = max(12.0, min(80.0, steps / 10.0));
             }
             train_from_scratch(alpha);
             ostringstream out;
@@ -1902,6 +2747,22 @@ struct SplitBrainEngine {
                 << ",\"unseenPpl\":" << last_unseen_ppl
                 << ",\"trainSec\":" << last_train_sec
                 << ",\"vocabSize\":" << tok.vocab_size << "}";
+            return out.str();
+        }
+
+        if (cmd == "consolidate") {
+            string raw = json_get_str(req, "text");
+            if (trim_ws(raw).size() < 12) {
+                return "{\"ok\":false,\"error\":\"text must contain at least one informative sentence\"}";
+            }
+            double ms = 0.0;
+            int extracted = consolidate_raw_text(raw, ms);
+            ostringstream out;
+            out << fixed << setprecision(2)
+                << "{\"ok\":true,\"factsExtracted\":" << extracted
+                << ",\"consolidateMs\":" << ms
+                << ",\"activeFacts\":" << mem.active_count()
+                << ",\"saturationPct\":" << mem.avg_saturation_pct() << "}";
             return out.str();
         }
 
@@ -1918,7 +2779,9 @@ struct SplitBrainEngine {
             auto hits = mem.search_semantic(prompt, tok, 3);
             vector<DynamicHoloMemory::HopStep> hop_chain;
             string context_str;
-            if (!hits.empty() && hits[0].similarity >= 0.48) {
+            double top_sim = hits.empty() ? 0.0 : hits[0].similarity;
+            bool epistemic_gap = (top_sim < 0.34);
+            if (!hits.empty() && !epistemic_gap) {
                 const FactRecord& top = mem.facts[hits[0].fact_id];
                 context_str = "Context: " + top.subject + " " + top.relation + " " + top.object + ".\n";
                 hop_chain = mem.trace_hops(top.subject, max_hops);
@@ -1935,9 +2798,12 @@ struct SplitBrainEngine {
             string lm_decoded = tok.decode(gen_ids);
 
             ostringstream reply;
-            if (!hits.empty() && hits[0].similarity >= 0.50) {
+            if (!hits.empty() && !epistemic_gap) {
                 const FactRecord& top = mem.facts[hits[0].fact_id];
                 reply << top.subject << " " << top.relation << " " << top.object << ".";
+                if (hits[0].is_causal_bridge) {
+                    reply << " (2-Hop Causal Bridge)";
+                }
                 if (hop_chain.size() > 1) {
                     reply << "\n\nMulti-hop Holo chain (" << hop_chain.size() << " hops): ";
                     for (size_t i = 0; i < hop_chain.size(); ++i) {
@@ -1946,7 +2812,8 @@ struct SplitBrainEngine {
                     }
                 }
             } else {
-                reply << "No strong match in ECC-PQ-Holo memory (top similarity < 0.50).";
+                reply << "Epistemic Gap detected (confidence " << fixed << setprecision(1) << (top_sim * 100.0)
+                      << "% < 34.0%). This topic is outside stored ECC-PQ-Holo memory; use SWR Sleep Consolidation or Teach Fact to acquire it without hallucination.";
             }
 
             ostringstream out;
@@ -1954,6 +2821,8 @@ struct SplitBrainEngine {
             out << "{\"ok\":true"
                 << ",\"answer\":\"" << json_escape(reply.str()) << "\""
                 << ",\"autoregressiveOutput\":\"" << json_escape(lm_decoded) << "\""
+                << ",\"epistemicGap\":" << (epistemic_gap ? "true" : "false")
+                << ",\"retrievalConfidence\":" << setprecision(3) << top_sim << setprecision(2)
                 << ",\"promptTokenCount\":" << prompt_toks.size()
                 << ",\"generatedTokenCount\":" << gen_ids.size()
                 << ",\"avgRecursionLoops\":" << avg_loops
@@ -2008,7 +2877,7 @@ int main(int argc, char** argv) {
     engine.data_dir = data_dir;
 
     if (mode == "--train") {
-        double alpha = (argc >= 4) ? stod(argv[3]) : 6.0;
+        double alpha = (argc >= 4) ? stod(argv[3]) : 36.0;
         engine.train_from_scratch(alpha);
         cout << "{\"ok\":true,\"trained\":true,\"vocab\":" << engine.tok.vocab_size
              << ",\"unseenPpl\":" << engine.last_unseen_ppl

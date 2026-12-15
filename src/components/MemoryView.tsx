@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
-import { Plus, Search, Trash2 } from "lucide-react";
-import type { EngineStats } from "../types";
+import { BookOpen, Plus, Search, Trash2 } from "lucide-react";
+import type { ConsolidateResponse, EngineStats } from "../types";
 import { formatBytes } from "../types";
 
 interface MemoryViewProps {
@@ -12,6 +12,7 @@ interface MemoryViewProps {
     object: string;
     adapt: boolean;
   }) => Promise<void>;
+  onConsolidate: (text: string) => Promise<ConsolidateResponse>;
   onDelete: (id: number) => Promise<void>;
 }
 
@@ -19,12 +20,14 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   stats,
   busy,
   onIngest,
+  onConsolidate,
   onDelete,
 }) => {
   const [subject, setSubject] = useState("");
   const [relation, setRelation] = useState("");
   const [objectVal, setObjectVal] = useState("");
   const [adapt, setAdapt] = useState(true);
+  const [rawStream, setRawStream] = useState("");
   const [filter, setFilter] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -56,6 +59,19 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     setSubject("");
     setRelation("");
     setObjectVal("");
+  };
+
+  const handleConsolidateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (rawStream.trim().length < 12 || busy) return;
+    setNotice(null);
+    const res = await onConsolidate(rawStream.trim());
+    if (res.ok) {
+      setNotice(
+        `SWR Sleep Consolidation extracted ${res.factsExtracted ?? 0} relational triples and replayed into ASKD weights in ${res.consolidateMs?.toFixed(0) ?? "?"} ms.`
+      );
+      setRawStream("");
+    }
   };
 
   return (
@@ -151,6 +167,36 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
             {notice}
           </p>
         )}
+      </section>
+
+      {/* SWR Sleep Consolidation: Raw Text -> Triple Extraction + Interleaved ASKD Replay */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <h2 className="text-sm font-semibold text-slate-900">
+          SWR Sleep Consolidation (Open-Domain Text Stream)
+        </h2>
+        <p className="mt-0.5 text-xs text-slate-500">
+          Paste raw notes or paragraphs in English or Indonesian. Extracts relational triples into DG-Krotov + ECC-PQ-Holo and replays with existing schemas into ASKD Ridge without catastrophic forgetting.
+        </p>
+
+        <form onSubmit={handleConsolidateSubmit} className="mt-4 flex flex-col gap-3">
+          <textarea
+            rows={3}
+            value={rawStream}
+            onChange={(e) => setRawStream(e.target.value)}
+            placeholder="Example: Photosynthesis converts solar photons into chemical ATP glucose energy. Hippocampal sharp-wave ripples transfer episodic memories into neocortical semantic schemas."
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
+          />
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={busy || rawStream.trim().length < 12}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              {busy ? "Consolidating..." : "Run SWR Sleep Consolidation"}
+            </button>
+          </div>
+        </form>
       </section>
 
       {/* Active Facts Table */}

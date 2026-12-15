@@ -298,6 +298,20 @@ async function bootstrap() {
     }
   });
 
+  app.post("/api/consolidate", async (req, res) => {
+    try {
+      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      if (text.length < 12) {
+        res.status(400).json({ ok: false, error: "Provide at least one informative sentence to consolidate." });
+        return;
+      }
+      const data = await bridge.send({ cmd: "consolidate", text });
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
+    }
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({

@@ -52,7 +52,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               Inference & Retrieval Prompt
             </h2>
             <p className="text-xs text-slate-500">
-              Runs Clean-BPE encoding, POPCNT-LSH semantic bridge, Annealed Resonator + ECC-PQ-Holo decoding, and non-Transformer Holo-Delta-TRM 1.58-bit T-MAC generation.
+              Runs Clean-BPE encoding, Dentate Gyrus 512d + Krotov-Hopfield &amp; 2-hop causal bridge retrieval, Friston Epistemic Gate, and non-Transformer Holo-Delta-TRM 1.58-bit T-MAC generation.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -302,7 +302,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
                     <div>
                       <div className="mb-2 text-xs font-medium text-slate-600">
-                        POPCNT-LSH Top Candidates (256-bit Hamming)
+                        DG-Krotov + POPCNT-LSH Candidates
                       </div>
                       {r.memoryHits.length === 0 ? (
                         <p className="text-xs text-slate-500">

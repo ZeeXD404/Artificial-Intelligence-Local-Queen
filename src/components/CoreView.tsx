@@ -27,7 +27,7 @@ export const CoreView: React.FC<CoreViewProps> = ({
   );
   const [tokResult, setTokResult] = useState<TokenizeResponse | null>(null);
   const [tokLoading, setTokLoading] = useState(false);
-  const [ridgeAlpha, setRidgeAlpha] = useState(12.0);
+  const [ridgeAlpha, setRidgeAlpha] = useState(36.0);
   const [retrainMsg, setRetrainMsg] = useState<string | null>(null);
 
   const handleTokenize = async (e: React.FormEvent) => {
@@ -70,9 +70,9 @@ export const CoreView: React.FC<CoreViewProps> = ({
               onChange={(e) => setRidgeAlpha(Number(e.target.value))}
               className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-700 focus:outline-none"
             >
-              <option value={6.0}>Ridge alpha=6.0 (~9s)</option>
-              <option value={12.0}>Ridge alpha=12.0 (~9s)</option>
-              <option value={20.0}>Ridge alpha=20.0 (~9s)</option>
+              <option value={24.0}>ASKD alpha=24.0</option>
+              <option value={36.0}>ASKD alpha=36.0</option>
+              <option value={60.0}>ASKD alpha=60.0</option>
             </select>
             <button
               type="button"
@@ -195,8 +195,8 @@ export const CoreView: React.FC<CoreViewProps> = ({
               </li>
               <li>
                 Multiplication-free <span className="font-mono text-slate-800">2-Plane 1.58-bit T-MAC LUT</span>{" "}
-                readout solved analytically via Cholesky Ridge (<span className="font-mono text-slate-800">~9s</span> full fit,{" "}
-                continual update without catastrophic forgetting).
+                readout trained via <span className="font-mono text-slate-800">ASKD</span> (Spectral PPMI + LOO KL-Logit Cholesky Ridge,{" "}
+                continual updates without catastrophic forgetting).
               </li>
               <li>
                 <span className="font-mono text-slate-800">Gated Delta-Kalman</span> associative matrix +{" "}

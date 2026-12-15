@@ -5,6 +5,7 @@ import { CoreView } from "./components/CoreView";
 import { MemoryView } from "./components/MemoryView";
 import type {
   ChatResponse,
+  ConsolidateResponse,
   ConversationTurn,
   EngineStats,
   TokenizeResponse,
@@ -122,6 +123,30 @@ export function App() {
       await loadStats();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ingest failed");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleConsolidate = async (text: string): Promise<ConsolidateResponse> => {
+    setBusyAction(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/consolidate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = (await res.json()) as ConsolidateResponse;
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "SWR consolidation failed");
+      }
+      await loadStats();
+      return data;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "SWR consolidation failed";
+      setError(msg);
+      return { ok: false, error: msg };
     } finally {
       setBusyAction(false);
     }
@@ -333,6 +358,7 @@ export function App() {
               stats={stats}
               busy={busyAction}
               onIngest={handleIngest}
+              onConsolidate={handleConsolidate}
               onDelete={handleDeleteFact}
             />
           )}

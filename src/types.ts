@@ -55,6 +55,8 @@ export interface ChatResponse {
   error?: string;
   answer: string;
   autoregressiveOutput: string;
+  epistemicGap?: boolean;
+  retrievalConfidence?: number;
   promptTokenCount: number;
   generatedTokenCount: number;
   avgRecursionLoops?: number;
@@ -65,6 +67,15 @@ export interface ChatResponse {
   generatedTokens: TokenPiece[];
   memoryHits: MemoryHit[];
   hopChain: HopStep[];
+}
+
+export interface ConsolidateResponse {
+  ok: boolean;
+  error?: string;
+  factsExtracted?: number;
+  consolidateMs?: number;
+  activeFacts?: number;
+  saturationPct?: number;
 }
 
 export interface ConversationTurn {
