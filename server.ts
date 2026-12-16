@@ -53,7 +53,7 @@ class SplitBrainBridge {
     for (const target of targets) {
       const res = spawnSync(
         "g++",
-        ["-O3", "-mavx2", "-mfma", "-std=c++17", ENGINE_CPP, "-o", target],
+        ["-O3", "-mavx2", "-mfma", "-fopenmp", "-std=c++17", ENGINE_CPP, "-o", target],
         { cwd: ROOT_DIR, encoding: "utf8" }
       );
       if (res.status === 0) {
@@ -237,7 +237,7 @@ async function bootstrap() {
       const data = await bridge.send({
         cmd: "chat",
         prompt,
-        maxTokens: Number(req.body?.maxTokens ?? 32),
+        maxTokens: Number(req.body?.maxTokens ?? 64),
         temperature: Number(req.body?.temperature ?? 0.15),
         topK: Number(req.body?.topK ?? 6),
         maxHops: Number(req.body?.maxHops ?? 3),

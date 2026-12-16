@@ -24,6 +24,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using namespace std;
 
@@ -116,10 +119,12 @@ struct BPETokenizer {
     struct Merge { int a, b, new_id; };
     vector<Merge> merges;
     vector<string> id_to_str;
+    unordered_map<uint64_t, int> merge_rank;
     int vocab_size = BASE_VOCAB;
 
     void init_base() {
         merges.clear();
+        merge_rank.clear();
         id_to_str.resize(BASE_VOCAB);
         for (int i = 0; i < 256; ++i) id_to_str[i] = string(1, (char)i);
         id_to_str[TOK_PAD] = "<PAD>";
@@ -157,26 +162,37 @@ struct BPETokenizer {
         return chunks;
     }
 
+    void rebuild_merge_rank() {
+        merge_rank.clear();
+        merge_rank.reserve(merges.size() * 2 + 16);
+        for (int i = 0; i < (int)merges.size(); ++i) {
+            uint64_t key = ((uint64_t)(uint32_t)merges[i].a << 32) | (uint32_t)merges[i].b;
+            merge_rank[key] = i;
+        }
+    }
+
     void train(const string& corpus, int num_merges) {
         init_base();
-        size_t limit = min<size_t>(corpus.size(), 180000);
+        size_t limit = min<size_t>(corpus.size(), 500000);
         auto chunks = pretokenize(corpus.substr(0, limit));
-        vector<vector<int>> words;
-        words.reserve(chunks.size());
+        map<vector<int>, int> wfreq;
         for (const auto& w : chunks) {
             vector<int> ids;
             ids.reserve(w.size());
             for (unsigned char c : w) ids.push_back((int)c);
-            words.push_back(move(ids));
+            wfreq[move(ids)]++;
         }
 
         for (int m = 0; m < num_merges; ++m) {
             unordered_map<uint64_t, int> counts;
             counts.reserve(16384);
-            for (const auto& w : words) {
+            for (const auto& kv : wfreq) {
+                const auto& w = kv.first;
+                int cnt = kv.second;
+                if (w.size() < 2) continue;
                 for (size_t i = 0; i + 1 < w.size(); ++i) {
                     uint64_t key = ((uint64_t)(uint32_t)w[i] << 32) | (uint32_t)w[i + 1];
-                    counts[key]++;
+                    counts[key] += cnt;
                 }
             }
             if (counts.empty()) break;
@@ -196,28 +212,35 @@ struct BPETokenizer {
             int b = (int)(best_key & 0xFFFFFFFFULL);
             int nid = vocab_size++;
             merges.push_back({a, b, nid});
+            merge_rank[best_key] = (int)merges.size() - 1;
             id_to_str.push_back(id_to_str[a] + id_to_str[b]);
 
-            for (auto& w : words) {
-                if (w.size() < 2) continue;
-                bool changed = false;
+            map<vector<int>, int> nxt_freq;
+            for (const auto& kv : wfreq) {
+                const auto& w = kv.first;
+                int cnt = kv.second;
+                bool has_pair = false;
                 for (size_t i = 0; i + 1 < w.size(); ++i) {
-                    if (w[i] == a && w[i + 1] == b) { changed = true; break; }
+                    if (w[i] == a && w[i + 1] == b) { has_pair = true; break; }
                 }
-                if (!changed) continue;
-                vector<int> nxt;
-                nxt.reserve(w.size());
-                for (size_t i = 0; i < w.size();) {
-                    if (i + 1 < w.size() && w[i] == a && w[i + 1] == b) {
-                        nxt.push_back(nid);
-                        i += 2;
-                    } else {
-                        nxt.push_back(w[i]);
-                        i += 1;
+                if (!has_pair) {
+                    nxt_freq[w] += cnt;
+                } else {
+                    vector<int> nxt;
+                    nxt.reserve(w.size());
+                    for (size_t i = 0; i < w.size();) {
+                        if (i + 1 < w.size() && w[i] == a && w[i + 1] == b) {
+                            nxt.push_back(nid);
+                            i += 2;
+                        } else {
+                            nxt.push_back(w[i]);
+                            i += 1;
+                        }
                     }
+                    nxt_freq[move(nxt)] += cnt;
                 }
-                w.swap(nxt);
             }
+            wfreq.swap(nxt_freq);
         }
     }
 
@@ -228,18 +251,25 @@ struct BPETokenizer {
             vector<int> w;
             w.reserve(chunk.size());
             for (unsigned char c : chunk) w.push_back((int)c);
-            for (const auto& mg : merges) {
-                if (w.size() < 2) break;
-                bool changed = false;
+            while (w.size() >= 2 && !merge_rank.empty()) {
+                int best_rank = INT32_MAX;
+                int best_a = -1, best_b = -1, best_nid = -1;
                 for (size_t i = 0; i + 1 < w.size(); ++i) {
-                    if (w[i] == mg.a && w[i + 1] == mg.b) { changed = true; break; }
+                    uint64_t key = ((uint64_t)(uint32_t)w[i] << 32) | (uint32_t)w[i + 1];
+                    auto it = merge_rank.find(key);
+                    if (it != merge_rank.end() && it->second < best_rank) {
+                        best_rank = it->second;
+                        best_a = w[i];
+                        best_b = w[i + 1];
+                        best_nid = merges[best_rank].new_id;
+                    }
                 }
-                if (!changed) continue;
+                if (best_rank == INT32_MAX) break;
                 vector<int> nxt;
                 nxt.reserve(w.size());
                 for (size_t i = 0; i < w.size();) {
-                    if (i + 1 < w.size() && w[i] == mg.a && w[i + 1] == mg.b) {
-                        nxt.push_back(mg.new_id);
+                    if (i + 1 < w.size() && w[i] == best_a && w[i + 1] == best_b) {
+                        nxt.push_back(best_nid);
                         i += 2;
                     } else {
                         nxt.push_back(w[i]);
@@ -290,6 +320,7 @@ struct BPETokenizer {
             id_to_str.push_back(id_to_str[mg.a] + id_to_str[mg.b]);
             vocab_size++;
         }
+        rebuild_merge_rank();
         return true;
     }
 };
@@ -419,9 +450,140 @@ struct DynamicHoloMemory {
     unordered_map<string, uint32_t> key_to_fact;
     unordered_map<string, uint32_t> str_to_sym_id;
     vector<string> sym_id_to_str;
+    unordered_map<string, string> discovered_gloss;
+    unordered_map<string, string> discovered_canon;
     int ecc_repairs_total = 0;
     int resonator_refinements_total = 0;
     int algebraic_unlearns = 0;
+
+    // Signed Causal World Simulator (Kosko FCM + Pearl do-Calculus Graph Surgery)
+    struct CausalEdge { int to; double w; string rel; };
+    struct SimEffect { string target; double val; vector<string> trace; };
+    struct WorldSim {
+        vector<string> names;
+        unordered_map<string, int> idx;
+        vector<vector<CausalEdge>> adj;
+
+        static string norm_node(const string& s) {
+            string out = to_lower_ascii(s);
+            size_t a = 0;
+            while (a < out.size() && (isspace((unsigned char)out[a]) || out[a] == '"' || out[a] == '\'')) a++;
+            size_t b = out.size();
+            while (b > a && (isspace((unsigned char)out[b-1]) || out[b-1] == '"' || out[b-1] == '\'' || out[b-1] == '.')) b--;
+            return out.substr(a, b - a);
+        }
+
+        int get_or_add(const string& s) {
+            string k = norm_node(s);
+            if (k.empty()) return -1;
+            auto it = idx.find(k);
+            if (it != idx.end()) return it->second;
+            int id = (int)names.size();
+            names.push_back(k);
+            adj.resize(id + 1);
+            idx[k] = id;
+            return id;
+        }
+
+        static double rel_polarity(const string& rel) {
+            string r = to_lower_ascii(rel);
+            for (const char* neg : {
+                "reduces","reduce","eliminates","eliminate","eliminating","prevents","prevent",
+                "inhibits","inhibit","suppresses","suppress","weakens","weaken","cuts","cut",
+                "replaces","replace","menurunkan","mengurangi","menghilangkan","menghambat",
+                "mencegah","melemahkan","menghemat","memangkas","menggantikan"
+            }) {
+                if (r.find(neg) != string::npos) return -1.0;
+            }
+            return +1.0;
+        }
+
+        void build_from_facts(const vector<FactRecord>& all_facts) {
+            names.clear();
+            idx.clear();
+            adj.clear();
+            for (const auto& f : all_facts) {
+                if (!f.active) continue;
+                int u = get_or_add(f.subject);
+                int v = get_or_add(f.object);
+                if (u >= 0 && v >= 0 && u != v) {
+                    adj[u].push_back({v, rel_polarity(f.relation), f.relation});
+                }
+            }
+            // Bridge near-identical concept nodes (e.g. "ternary weights {-1, 0, +1}..." <-> "ternary weights")
+            for (int u = 0; u < (int)names.size(); ++u) {
+                if (names[u].size() < 5) continue;
+                for (int v = 0; v < (int)names.size(); ++v) {
+                    if (u == v || names[v].size() < 5) continue;
+                    if (names[v].find(names[u]) != string::npos && adj[v].size() > 0 && adj[u].size() < 4) {
+                        for (const auto& e : adj[v]) {
+                            if (e.to != u) adj[u].push_back(e);
+                        }
+                    }
+                }
+            }
+        }
+
+        vector<SimEffect> intervene(const string& query_concept, double do_val, const DynamicHoloMemory* mem_ptr = nullptr, int steps = 4) const {
+            if (names.empty()) return {};
+            int src = -1;
+            string qt = norm_node(query_concept);
+            for (size_t i = 0; i < names.size(); ++i) {
+                if (names[i] == qt) { src = (int)i; break; }
+            }
+            if (src < 0 && !qt.empty()) {
+                for (size_t i = 0; i < names.size(); ++i) {
+                    if (names[i].find(qt) != string::npos || qt.find(names[i]) != string::npos) {
+                        src = (int)i; break;
+                    }
+                }
+            }
+            if (src < 0 && mem_ptr != nullptr) {
+                auto qv = mem_ptr->encode_dg_vec(query_concept, true);
+                float best_cos = 0.36f;
+                for (size_t i = 0; i < names.size(); ++i) {
+                    auto nv = mem_ptr->encode_dg_vec(names[i], true);
+                    float c = DynamicHoloMemory::dg_cosine(qv, nv);
+                    if (c > best_cos) { best_cos = c; src = (int)i; }
+                }
+            }
+            if (src < 0) return {};
+
+            int N = (int)names.size();
+            vector<double> state(N, 0.0), nxt(N, 0.0);
+            vector<vector<string>> path(N);
+            state[src] = do_val;
+            path[src] = {names[src] + (do_val > 0 ? "(+)" : "(-)")};
+
+            for (int st = 0; st < steps; ++st) {
+                nxt = state;
+                for (int u = 0; u < N; ++u) {
+                    if (fabs(state[u]) < 0.05) continue;
+                    for (const auto& e : adj[u]) {
+                        if (e.to == src) continue; // Pearl do() graph surgery: sever incoming edges to intervened node
+                        double prop = state[u] * e.w * 0.85;
+                        if (fabs(prop) > fabs(nxt[e.to])) {
+                            nxt[e.to] = tanh(prop * 1.4);
+                            path[e.to] = path[u];
+                            path[e.to].push_back("--[" + e.rel + "]--> " + names[e.to]);
+                        }
+                    }
+                }
+                state.swap(nxt);
+            }
+
+            vector<SimEffect> eff;
+            for (int i = 0; i < N; ++i) {
+                if (i != src && fabs(state[i]) > 0.12) {
+                    eff.push_back({names[i], state[i], path[i]});
+                }
+            }
+            sort(eff.begin(), eff.end(), [](const SimEffect& a, const SimEffect& b) {
+                return fabs(a.val) > fabs(b.val);
+            });
+            return eff;
+        }
+    } world_sim;
 
     static uint64_t dg_splitmix64(uint64_t x) {
         x += 0x9E3779B97F4A7C15ULL;
@@ -477,35 +639,115 @@ struct DynamicHoloMemory {
         }
     }
 
-    static const string& canon_concept(const string& w) {
-        static const unordered_map<string, string> hub = {
-            {"bobot","weights"}, {"weights","weights"}, {"weight","weights"},
-            {"terner","ternary"}, {"ternary","ternary"},
-            {"perkalian","matmul"}, {"multiplications","matmul"}, {"multiplication","matmul"}, {"matmul","matmul"}, {"matriks","matmul"},
-            {"menghemat","footprint"}, {"hemat","footprint"}, {"pemakaian","footprint"}, {"footprint","footprint"},
-            {"memori","memory"}, {"memory","memory"}, {"ram","ram"},
-            {"menghilangkan","eliminating"}, {"eliminating","eliminating"},
-            {"mempercepat","accelerates"}, {"accelerates","accelerates"},
-            {"pembacaan","readout"}, {"readout","readout"},
-            {"memisahkan","separates"}, {"separates","separates"},
-            {"memperbaiki","repairs"}, {"memulihkan","repairs"}, {"repairs","repairs"},
-            {"tabrakan","collisions"}, {"collisions","collisions"},
-            {"pendinginan","cooling"}, {"cooling","cooling"}, {"suhu","temperature"}, {"temperature","temperature"},
-            {"ponsel","android"}, {"smartphone","android"}, {"bahasa","language"}, {"inti","core"},
-            {"eksternal","external"}, {"kuantisasi","quantized"}, {"model","models"}, {"models","models"},
-            {"berpikir","refines"}, {"rekursi","recursion"}, {"ketidakpastian","entropy"}, {"entropi","entropy"},
-            {"parafrase","paraphrasing"}, {"menyimpan","stores"}, {"fakta","facts"}, {"keunggulan","updates"},
-            {"bandwith","bandwidth"}, {"jalur","bandwidth"}, {"kompresi","ternary"}, {"menyuling","distills"}
+    // Unsupervised Consonant-Skeleton Cognate Discovery + Corpus Bilingual Gloss Alignment
+    static string cognate_skeleton(const string& raw) {
+        string w = to_lower_ascii(raw);
+        string c;
+        for (unsigned char ch : w) if (isalnum(ch)) c.push_back((char)ch);
+        if (c.size() <= 3) return c;
+        if (c.size() > 5 && c.back() == 's' && c.substr(c.size() - 2) != "is" && c.substr(c.size() - 2) != "us") {
+            c.pop_back();
+        }
+        static const vector<pair<string, string>> sufs = {
+            {"isasi","tion"},{"itas","ty"},{"logy","lg"},{"logi","lg"},
+            {"grafi","grf"},{"graphy","grf"},{"sains","sn"},{"science","sn"},
+            {"ik","c"},{"ic","c"},{"isme","sm"},{"ism","sm"},
+            {"si","t"},{"ti","t"},{"y",""}
         };
-        auto it = hub.find(w);
-        return (it != hub.end()) ? it->second : w;
+        for (const auto& p : sufs) {
+            if (c.size() > p.first.size() + 3 && c.substr(c.size() - p.first.size()) == p.first) {
+                c = c.substr(0, c.size() - p.first.size()) + p.second;
+                break;
+            }
+        }
+        string ph;
+        for (size_t i = 0; i < c.size(); ++i) {
+            if (i + 1 < c.size() && c[i] == 'c' && c[i + 1] == 'h') { ph.push_back('k'); i++; continue; }
+            if (i + 1 < c.size() && c[i] == 'p' && c[i + 1] == 'h') { ph.push_back('f'); i++; continue; }
+            if (i + 1 < c.size() && c[i] == 't' && c[i + 1] == 'h') { ph.push_back('t'); i++; continue; }
+            if (i + 1 < c.size() && c[i] == 's' && c[i + 1] == 'c' && i + 2 < c.size() && (c[i + 2] == 'e' || c[i + 2] == 'i')) {
+                ph.push_back('s'); i++; continue;
+            }
+            if (i + 1 < c.size() && c[i] == 'q' && c[i + 1] == 'u') { ph.push_back('k'); ph.push_back('u'); i++; continue; }
+            char ch = c[i];
+            if (ch == 'c') ch = (i + 1 < c.size() && (c[i + 1] == 'e' || c[i + 1] == 'i' || c[i + 1] == 'y')) ? 's' : 'k';
+            else if (ch == 'q') ch = 'k';
+            else if (ch == 'x') { ph += "ks"; continue; }
+            else if (ch == 'z') ch = 's';
+            else if (ch == 'y') ch = 'i';
+            if (ph.empty() || ph.back() != ch) ph.push_back(ch);
+        }
+        string sk;
+        auto is_v = [](char ch) { return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u'; };
+        if (!ph.empty() && is_v(ph[0])) sk.push_back('V');
+        for (char ch : ph) if (!is_v(ch)) sk.push_back(ch);
+        if (sk.size() > 4 && sk.back() == 's') sk.pop_back();
+        if (sk.size() > 4 && sk.back() == 't') sk.pop_back();
+        return sk;
+    }
+
+    static const string& core_non_cognate_anchor(const string& w) {
+        // Minimal irreducible non-cognate ID<->EN lexical anchors (cannot be inferred by phonetics)
+        static const unordered_map<string, string> anchors = {
+            {"otak","brain"}, {"bobot","weights"}, {"weight","weights"},
+            {"hemat","footprint"}, {"menghemat","footprint"},
+            {"perkalian","matmul"}, {"multiplications","matmul"}, {"multiplication","matmul"},
+            {"mempercepat","accelerates"}, {"memperbaiki","repairs"}, {"memulihkan","repairs"},
+            {"tabrakan","collisions"}, {"pendinginan","cooling"}, {"suhu","temperature"},
+            {"ponsel","android"}, {"smartphone","android"}, {"saraf","neural"}, {"neuron","neural"},
+            {"belajar","learning"}, {"pembelajaran","learning"}, {"kecerdasan","intelligence"},
+            {"ingatan","memory"}, {"kecepatan","performance"}, {"performa","performance"},
+            {"menurunkan","reduces"}, {"mengurangi","reduces"}, {"menghilangkan","eliminates"},
+            {"menghambat","inhibits"}, {"mencegah","prevents"}, {"meningkatkan","increases"},
+            {"memicu","triggers"}, {"membentuk","forms"}, {"menyimpan","stores"}
+        };
+        auto it = anchors.find(w);
+        return (it != anchors.end()) ? it->second : w;
+    }
+
+    string canonicalize_word(const string& rw) const {
+        const string& anchored = core_non_cognate_anchor(rw);
+        if (anchored != rw) return anchored;
+        auto git = discovered_gloss.find(rw);
+        if (git != discovered_gloss.end()) return git->second;
+        auto cit = discovered_canon.find(rw);
+        if (cit != discovered_canon.end()) return cit->second;
+        return rw;
+    }
+
+    void mine_bilingual_glosses_from_docs(const vector<string>& docs) {
+        discovered_gloss.clear();
+        for (const string& doc : docs) {
+            string low = to_lower_ascii(doc);
+            for (const string& tag : {string("(bahasa inggris:"), string("(inggris:"), string("(en:")}) {
+                size_t p = 0;
+                while ((p = low.find(tag, p)) != string::npos) {
+                    size_t close = low.find(')', p + tag.size());
+                    if (close != string::npos && close - p < 60 && p > 4) {
+                        string en_span = low.substr(p + tag.size(), close - (p + tag.size()));
+                        size_t left_start = (p > 42) ? p - 42 : 0;
+                        string left_span = low.substr(left_start, p - left_start);
+                        auto ew = dg_words(en_span);
+                        auto lw = dg_words(left_span);
+                        if (!ew.empty() && !lw.empty() && ew.size() <= 2) {
+                            string en_w = core_non_cognate_anchor(ew.back());
+                            string id_w = lw.back();
+                            if (id_w.size() >= 3 && en_w.size() >= 3 && id_w != en_w && !is_dg_stop(id_w)) {
+                                discovered_gloss[id_w] = en_w;
+                            }
+                        }
+                    }
+                    p += tag.size();
+                }
+            }
+        }
     }
 
     vector<uint64_t> extract_engram_keys(const string& text) const {
         vector<uint64_t> keys;
         for (const string& rw : dg_words(text)) {
             if (rw.size() <= 2 || is_dg_stop(rw)) continue;
-            const string& w = canon_concept(rw);
+            string w = canonicalize_word(rw);
             keys.push_back(str_hash64("W:" + w));
             if (w.size() >= 4) {
                 string pad = "#" + w + "#";
@@ -520,7 +762,7 @@ struct DynamicHoloMemory {
         vector<float> vec(DG_DIM, 0.0f);
         for (const string& rw : dg_words(text)) {
             if (rw.size() <= 1 || is_dg_stop(rw)) continue;
-            const string& w = canon_concept(rw);
+            string w = canonicalize_word(rw);
             float idf = (w.size() >= 6 ? 1.6f : (w.size() >= 4 ? 1.25f : 0.9f));
             add_dg_sparse(vec, str_hash64("W:" + w), 2.4f * idf);
             string pad = "#" + w + "#";
@@ -579,18 +821,38 @@ struct DynamicHoloMemory {
     void rebuild_dg_index(const vector<string>& extra_docs = {}) {
         ppmi_neighbors.clear();
         engram_idx.clear();
+        discovered_canon.clear();
         vector<string> docs = extra_docs;
-        docs.push_back("Android ponsel smartphone LPDDR5X ARM CPU memory bandwidth RAM hemat daya.");
-        docs.push_back("MatMul floating-point multiplication perkalian matriks dihilangkan oleh ternary bobot kuantisasi 1.58-bit.");
-        docs.push_back("T-MAC lookup table register cache mempercepat pembacaan bobot terner di prosesor ARM tanpa perkalian.");
-        docs.push_back("Resonator memulihkan tabrakan collision interferensi superposisi memori holografis lewat pendinginan Hopfield.");
-        docs.push_back("ECC parity chunk XOR memperbaiki kerusakan blok data pada penyimpanan 1 juta fakta.");
-        docs.push_back("Entropy threshold rekursi laten TRM berpikir lebih dalam hanya saat ketidakpastian tinggi.");
-        docs.push_back("Delta-Kalman associative memory pembaruan fakta dinamis tahan parafrase tanpa lupa katastropik.");
-        docs.push_back("UFS Flash storage membaca kluster dingin secara sekuensial agar RAM tidak penuh.");
-        docs.push_back("Split-Brain memisahkan inti bahasa ringan dari memori eksternal jangka panjang seperti hipokampus dan neokorteks.");
         for (const auto& f : facts) {
             if (f.active) docs.push_back(f.subject + " " + f.relation + " " + f.object);
+        }
+
+        // 1. Discover bilingual glosses directly from corpus & cluster unsupervised consonant-skeleton cognates
+        mine_bilingual_glosses_from_docs(docs);
+        unordered_map<string, int> word_freq;
+        for (const auto& doc : docs) {
+            for (const auto& rw : dg_words(doc)) {
+                if (rw.size() >= 4 && !is_dg_stop(rw)) word_freq[rw]++;
+            }
+        }
+        unordered_map<string, vector<string>> skel_groups;
+        for (const auto& kv : word_freq) {
+            string sk = cognate_skeleton(kv.first);
+            if (sk.size() >= 3) skel_groups[sk].push_back(kv.first);
+        }
+        for (auto& kv : skel_groups) {
+            if (kv.second.size() < 2) continue;
+            // Pick highest-frequency English-like / core stem as canonical representative
+            string rep = kv.second[0];
+            int best_score = -1;
+            for (const string& cand : kv.second) {
+                int sc = word_freq[cand];
+                if (cand.size() >= 3 && (cand.back() == 'y' || cand.back() == 'e' || cand.find("tion") != string::npos)) sc += 50;
+                if (sc > best_score) { best_score = sc; rep = cand; }
+            }
+            for (const string& w : kv.second) {
+                if (w != rep) discovered_canon[w] = rep;
+            }
         }
 
         unordered_map<string, int> df;
@@ -599,14 +861,14 @@ struct DynamicHoloMemory {
         for (const auto& doc : docs) {
             auto ws = dg_words(doc);
             unordered_set<string> uniq;
-            for (const auto& rw : ws) if (rw.size() >= 3 && !is_dg_stop(rw)) uniq.insert(canon_concept(rw));
+            for (const auto& rw : ws) if (rw.size() >= 3 && !is_dg_stop(rw)) uniq.insert(canonicalize_word(rw));
             for (const auto& u : uniq) df[u]++;
             for (size_t i = 0; i < ws.size(); ++i) {
                 if (ws[i].size() < 3 || is_dg_stop(ws[i])) continue;
-                const string& wi = canon_concept(ws[i]);
+                string wi = canonicalize_word(ws[i]);
                 for (size_t j = i + 1; j < min(ws.size(), i + 7); ++j) {
                     if (ws[j].size() < 3 || is_dg_stop(ws[j])) continue;
-                    const string& wj = canon_concept(ws[j]);
+                    string wj = canonicalize_word(ws[j]);
                     if (wi == wj) continue;
                     cooc[wi][wj]++;
                     cooc[wj][wi]++;
@@ -659,6 +921,7 @@ struct DynamicHoloMemory {
                 causal_adj[i].push_back({cands[k].second, cands[k].first});
             }
         }
+        world_sim.build_from_facts(facts);
     }
 
     void init() {
@@ -673,10 +936,15 @@ struct DynamicHoloMemory {
         lsh_tbl.assign(LSH_T, vector<vector<uint32_t>>(LSH_B));
         ppmi_neighbors.clear();
         engram_idx.clear();
+        discovered_gloss.clear();
+        discovered_canon.clear();
         dg_full_int8.clear();
         dg_subj_fp.clear();
         dg_obj_fp.clear();
         causal_adj.clear();
+        world_sim.names.clear();
+        world_sim.idx.clear();
+        world_sim.adj.clear();
 
         facts.clear();
         key_to_fact.clear();
@@ -885,6 +1153,7 @@ struct DynamicHoloMemory {
             }
             holo_bind_delta(s_id, o_id, +1);
             index_fact_dg(fid);
+            world_sim.build_from_facts(facts);
             return fid;
         }
 
@@ -907,6 +1176,7 @@ struct DynamicHoloMemory {
         }
         holo_bind_delta(s_id, o_id, +1);
         index_fact_dg(fid);
+        world_sim.build_from_facts(facts);
         return fid;
     }
 
@@ -918,6 +1188,7 @@ struct DynamicHoloMemory {
         holo_bind_delta(s_id, o_id, -1);
         algebraic_unlearns++;
         f.active = false;
+        world_sim.build_from_facts(facts);
         return true;
     }
 
@@ -1173,10 +1444,10 @@ struct DynamicHoloMemory {
 //    - Entropy-Gated Adaptive Early-Exit + Cholesky Ridge Continual Learning
 // ============================================================================
 static constexpr int HSSM_D = 64;
-static constexpr int HSSM_TIMESCALES = 3;
+static constexpr int HSSM_TIMESCALES = 4; // Fast, Mid, Latent-TRM + Cortical-L2 Hierarchy
 static constexpr int KOOP_BLOCK = 256; // 4 * HSSM_D = 256
 static constexpr int KOOP_FEATS = 2 * KOOP_BLOCK; // 512 cos+sin Koopman observables
-static constexpr int HSSM_F = 7 * HSSM_D + KOOP_FEATS + 1; // 448 + 512 + 1 = 961 features
+static constexpr int HSSM_F = 9 * HSSM_D + KOOP_FEATS + 1; // 576 + 512 + 1 = 1089 (2-Level Cortical Hierarchy)
 static constexpr int HSSM_GS = 32; // group size for T-MAC ternary scales (must divide padded cols)
 static constexpr int TRM_MAX_LOOPS = 4;
 
@@ -1200,29 +1471,33 @@ static bool solve_ridge_cholesky(const vector<double>& G_in, const vector<double
     vector<double> L((size_t)F * F, 0.0);
     for (int i = 0; i < F; ++i) {
         for (int j = 0; j <= i; ++j) {
-            double sum = G_in[i * F + j] + (i == j ? alpha : 0.0);
-            for (int k = 0; k < j; ++k) sum -= L[i * F + k] * L[j * F + k];
+            double sum = G_in[(size_t)i * F + j] + (i == j ? alpha : 0.0);
+            const double* li = &L[(size_t)i * F];
+            const double* lj = &L[(size_t)j * F];
+            for (int k = 0; k < j; ++k) sum -= li[k] * lj[k];
             if (i == j) {
                 if (sum <= 1e-12) return false;
-                L[i * F + j] = sqrt(sum);
+                L[(size_t)i * F + j] = sqrt(sum);
             } else {
-                L[i * F + j] = sum / L[j * F + j];
+                L[(size_t)i * F + j] = sum / L[(size_t)j * F + j];
             }
         }
     }
     W_out.resize((size_t)F * V);
-    vector<double> y(F), x(F);
+    #pragma omp parallel for schedule(static)
     for (int v = 0; v < V; ++v) {
+        vector<double> y(F), x(F);
         for (int i = 0; i < F; ++i) {
-            double sum = C_in[i * V + v];
-            for (int k = 0; k < i; ++k) sum -= L[i * F + k] * y[k];
-            y[i] = sum / L[i * F + i];
+            double sum = C_in[(size_t)i * V + v];
+            const double* li = &L[(size_t)i * F];
+            for (int k = 0; k < i; ++k) sum -= li[k] * y[k];
+            y[i] = sum / L[(size_t)i * F + i];
         }
         for (int i = F - 1; i >= 0; --i) {
             double sum = y[i];
-            for (int k = i + 1; k < F; ++k) sum -= L[k * F + i] * x[k];
-            x[i] = sum / L[i * F + i];
-            W_out[i * V + v] = (float)x[i];
+            for (int k = i + 1; k < F; ++k) sum -= L[(size_t)k * F + i] * x[k];
+            x[i] = sum / L[(size_t)i * F + i];
+            W_out[(size_t)i * V + v] = (float)x[i];
         }
     }
     if (L_out) *L_out = move(L);
@@ -1256,6 +1531,7 @@ struct HoloDeltaTRMCore {
     vector<float> tok_vec;     // V * HSSM_D
     vector<float> W_rec;       // HSSM_D * HSSM_D (contractive spectral norm < 0.72)
     vector<float> W_lat;       // HSSM_D * HSSM_D (contractive TRM latent loop operator)
+    vector<float> W_c2;        // HSSM_D * HSSM_D (2nd-level Cortical abstraction operator)
     vector<int8_t> ff_s1;      // KOOP_BLOCK Fastfood Hadamard signs #1
     vector<int8_t> ff_s2;      // KOOP_BLOCK Fastfood Hadamard signs #2
     vector<float> ff_gamma;    // KOOP_BLOCK Fastfood scaling
@@ -1266,21 +1542,22 @@ struct HoloDeltaTRMCore {
     vector<double> C_stream;   // Benna-Fusi plastic stream cross-covariance
 
     // 2-Plane 1.58-bit T-MAC Packed Readout (Stored transposed [V x F_pad] for LUT cache locality!)
-    // W[v, f] ≈ s0[v, g] * T0[v, f] + s1[v, g] * T1[v, f], where T0, T1 in {-1, 0, +1}
-    // Packed 4 ternary weights per uint8_t (base-3 code 0..80) -> ZERO multiplications in hot loop!
     vector<uint8_t> W_tmac0;   // V * (F_pad / 4)
     vector<uint8_t> W_tmac1;   // V * (F_pad / 4)
     vector<float> W_scale0;    // V * (F_pad / HSSM_GS)
     vector<float> W_scale1;    // V * (F_pad / HSSM_GS)
 
-    double logit_temp = 1.05;
-    double arb_b = 0.0, arb_s = 0.15, arb_e = 0.20; // Precision-Gated Tsallis-Hellinger Bayesian arbitration
+    double logit_temp = 1.15;
+    double arb_b = 0.0, arb_s = 0.15, arb_e = 0.20, poe_blend = 0.25; // Cortical Geometric-PoE Arbitration
     vector<unordered_map<uint64_t, map<int, int>>> suf_tbl;
     vector<int> uni;
+    vector<int> cont_cnt; // Kneser-Ney bigram continuation diversity count per target token
+    int total_bigrams = 0;
     int total_toks = 0;
 
     struct State {
         float s_fast[HSSM_D]{}, s_mid[HSSM_D]{}, s_slow[HSSM_D]{}, z_lat[HSSM_D]{};
+        float c2[HSSM_D]{}, c2_slow[HSSM_D]{};
         int prev1 = 0, prev2 = 0;
         // Continuous Gated Delta-Kalman State Matrix S in R^{D x D}
         float S_delta[HSSM_D * HSSM_D]{};
@@ -1303,7 +1580,7 @@ struct HoloDeltaTRMCore {
 
     void init(int vocab_size, uint32_t seed = 20261215) {
         V = vocab_size;
-        F_pad = ((HSSM_F + HSSM_GS - 1) / HSSM_GS) * HSSM_GS; // 992
+        F_pad = ((HSSM_F + HSSM_GS - 1) / HSSM_GS) * HSSM_GS; // 1120
         mt19937 rng(seed);
         normal_distribution<float> nd(0.0f, 1.0f / sqrtf((float)HSSM_D));
 
@@ -1319,6 +1596,7 @@ struct HoloDeltaTRMCore {
 
         make_contractive_hadamard(rng, W_rec, 0.72f);
         make_contractive_hadamard(rng, W_lat, 0.65f);
+        make_contractive_hadamard(rng, W_c2, 0.62f);
 
         ff_s1.resize(KOOP_BLOCK);
         ff_s2.resize(KOOP_BLOCK);
@@ -1344,6 +1622,8 @@ struct HoloDeltaTRMCore {
 
         suf_tbl.assign(7, {});
         uni.assign(V, 1);
+        cont_cnt.assign(V, 1);
+        total_bigrams = V;
         total_toks = V;
     }
 
@@ -1448,7 +1728,7 @@ struct HoloDeltaTRMCore {
             st.s_slow[i] = 0.92f * st.s_slow[i] + 0.08f * e1[i];
         }
 
-        // Contractive TRM latent state evolution
+        // Contractive TRM latent state evolution (Level-1 Cortical Area)
         for (int loop = 0; loop < latent_loops; ++loop) {
             float zn[HSSM_D];
             for (int r = 0; r < HSSM_D; ++r) {
@@ -1460,7 +1740,20 @@ struct HoloDeltaTRMCore {
             for (int i = 0; i < HSSM_D; ++i) st.z_lat[i] = 0.45f * st.z_lat[i] + 0.55f * zn[i];
         }
 
-        // 7 * D = 448 base state-space features
+        // Level-2 Cortical Hierarchy (higher-order abstract integration over latent + slow context)
+        float c2n[HSSM_D];
+        for (int r = 0; r < HSSM_D; ++r) {
+            float acc = 0.55f * st.z_lat[r] + 0.35f * st.s_slow[r];
+            const float* wc = &W_c2[r * HSSM_D];
+            for (int c = 0; c < HSSM_D; ++c) acc += wc[c] * st.c2[c];
+            c2n[r] = tanhf(acc);
+        }
+        for (int i = 0; i < HSSM_D; ++i) {
+            st.c2[i]      = 0.60f * st.c2[i] + 0.40f * c2n[i];
+            st.c2_slow[i] = 0.94f * st.c2_slow[i] + 0.06f * st.c2[i];
+        }
+
+        // 9 * D = 576 multi-scale hierarchical cortical features
         for (int i = 0; i < HSSM_D; ++i) feat[0 * HSSM_D + i] = e1[i];
         for (int i = 0; i < HSSM_D; ++i) feat[1 * HSSM_D + i] = e2[(i + 1) & (HSSM_D - 1)];
         for (int i = 0; i < HSSM_D; ++i) feat[2 * HSSM_D + i] = e3[(i + 2) & (HSSM_D - 1)];
@@ -1468,20 +1761,22 @@ struct HoloDeltaTRMCore {
         for (int i = 0; i < HSSM_D; ++i) feat[4 * HSSM_D + i] = st.z_lat[i];
         for (int i = 0; i < HSSM_D; ++i) feat[5 * HSSM_D + i] = st.s_slow[i];
         for (int i = 0; i < HSSM_D; ++i) feat[6 * HSSM_D + i] = e1[i] * st.z_lat[(i * 7 + 3) & (HSSM_D - 1)] * 8.0f;
+        for (int i = 0; i < HSSM_D; ++i) feat[7 * HSSM_D + i] = st.c2[i];
+        for (int i = 0; i < HSSM_D; ++i) feat[8 * HSSM_D + i] = st.c2_slow[i];
 
-        // Fastfood O(D log D) Koopman Fourier Observables over [e1; s_fast; s_mid; s_slow] (256 dims)
+        // Fastfood O(D log D) Koopman Fourier Observables over [e1; s_fast; z_lat; c2] (256 dims)
         float ff[KOOP_BLOCK];
         for (int i = 0; i < HSSM_D; ++i) {
             ff[0 * HSSM_D + i] = e1[i] * ff_s1[0 * HSSM_D + i];
             ff[1 * HSSM_D + i] = st.s_fast[i] * ff_s1[1 * HSSM_D + i];
             ff[2 * HSSM_D + i] = st.z_lat[i] * ff_s1[2 * HSSM_D + i];
-            ff[3 * HSSM_D + i] = st.s_slow[i] * ff_s1[3 * HSSM_D + i];
+            ff[3 * HSSM_D + i] = st.c2[i] * ff_s1[3 * HSSM_D + i];
         }
         fwht(ff, KOOP_BLOCK);
         for (int i = 0; i < KOOP_BLOCK; ++i) ff[i] *= ff_s2[i];
         fwht(ff, KOOP_BLOCK);
         float rff_sc = sqrtf(2.0f / (float)KOOP_BLOCK);
-        int base = 7 * HSSM_D;
+        int base = 9 * HSSM_D;
         for (int i = 0; i < KOOP_BLOCK; ++i) {
             float z = ff[i] * ff_gamma[i] * 8.0f;
             feat[base + 2 * i]     = rff_sc * cosf(z);
@@ -1547,6 +1842,18 @@ struct HoloDeltaTRMCore {
         }
     }
 
+    void rebuild_continuation_counts() {
+        cont_cnt.assign(V, 1);
+        for (const auto& kv : suf_tbl[1]) {
+            for (const auto& ec : kv.second) {
+                if (ec.second > 0 && ec.first >= 0 && ec.first < V) cont_cnt[ec.first]++;
+            }
+        }
+        total_bigrams = 0;
+        for (int v = 0; v < V; ++v) total_bigrams += cont_cnt[v];
+        total_bigrams = max(1, total_bigrams);
+    }
+
     void populate_teacher(const vector<vector<int>>& seqs, double weight = 1.0) {
         int cw = max(1, (int)llround(weight));
         for (const auto& seq : seqs) {
@@ -1559,17 +1866,19 @@ struct HoloDeltaTRMCore {
                 }
             }
         }
+        rebuild_continuation_counts();
     }
 
-    // Leave-One-Out Smooth N-gram Teacher to prevent target memorization during KL-Logit distillation
-    void teacher_probs_loo(const vector<int>& seq, size_t end_pos, int tgt, int loo_w, vector<double>& p) const {
+    // Interpolated Kneser-Ney (D = 0.72) with Continuation Base + Optional Leave-One-Out Discount
+    void kn_probs(const vector<int>& seq, size_t end_pos, int tgt, int loo_w, vector<double>& p) const {
+        static constexpr double D_KN = 0.72;
         p.resize(V);
-        int denom = max(1, total_toks - loo_w);
-        double inv_denom = 1.0 / denom;
+        int bg_den = max(1, total_bigrams - (loo_w > 0 ? 1 : 0));
+        double inv_bg = 1.0 / bg_den;
         for (int v = 0; v < V; ++v) {
-            int u = uni[v];
-            if (v == tgt && u > loo_w) u -= loo_w;
-            p[v] = u * inv_denom;
+            int c = cont_cnt[v];
+            if (loo_w > 0 && v == tgt && c > 1) c--;
+            p[v] = c * inv_bg;
         }
         for (int ord = 1; ord <= 6; ++ord) {
             if ((int)end_pos + 1 < ord) break;
@@ -1577,18 +1886,33 @@ struct HoloDeltaTRMCore {
             if (it == suf_tbl[ord].end()) continue;
             int cs = 0;
             for (const auto& kv : it->second) cs += kv.second;
-            int cs_loo = max(0, cs - loo_w);
-            if (cs_loo <= 0) continue;
-            double lam = (double)cs_loo / (cs_loo + 1.0);
-            double one_minus = 1.0 - lam;
-            for (int v = 0; v < V; ++v) p[v] *= one_minus;
-            double inv_cs = lam / cs_loo;
+            int cs_eff = max(0, cs - loo_w);
+            if (cs_eff <= 0) continue;
+            int n_plus = 0;
             for (const auto& kv : it->second) {
-                int cnt = kv.second;
-                if (kv.first == tgt) cnt = max(0, cnt - loo_w);
-                if (cnt > 0) p[kv.first] += cnt * inv_cs;
+                int c = (loo_w > 0 && kv.first == tgt) ? max(0, kv.second - loo_w) : kv.second;
+                if (c > 0) n_plus++;
+            }
+            if (n_plus <= 0) continue;
+            double bw = max(0.01, min(0.99, (D_KN * n_plus) / (double)cs_eff));
+            for (int v = 0; v < V; ++v) p[v] *= bw;
+            double inv_cs = 1.0 / (double)cs_eff;
+            for (const auto& kv : it->second) {
+                int cnt = (loo_w > 0 && kv.first == tgt) ? max(0, kv.second - loo_w) : kv.second;
+                if (cnt > 0) p[kv.first] += max(0.0, (double)cnt - D_KN) * inv_cs;
             }
         }
+        double sm = 0.0;
+        for (int v = 0; v < V; ++v) sm += p[v];
+        if (sm > 1e-12) {
+            double inv = 1.0 / sm;
+            for (int v = 0; v < V; ++v) p[v] *= inv;
+        }
+    }
+
+    // Leave-One-Out Smooth Kneser-Ney Teacher to prevent target memorization during KL-Logit distillation
+    void teacher_probs_loo(const vector<int>& seq, size_t end_pos, int tgt, int loo_w, vector<double>& p) const {
+        kn_probs(seq, end_pos, tgt, loo_w, p);
     }
 
     void accumulate_sequences(const vector<vector<int>>& seqs, double weight = 1.0,
@@ -1600,52 +1924,85 @@ struct HoloDeltaTRMCore {
             for (double& x : G_stream) x *= stream_decay;
             for (double& x : C_stream) x *= stream_decay;
         }
-        vector<float> feat(HSSM_F);
-        vector<double> p_teach, z_tgt(V);
-        State st;
+        int total_steps = 0;
+        vector<int> offsets(seqs.size() + 1, 0);
+        for (size_t s = 0; s < seqs.size(); ++s) {
+            int steps = max(0, (int)seqs[s].size() - 1);
+            total_steps += steps;
+            offsets[s + 1] = total_steps;
+        }
+        if (total_steps == 0) return;
+
+        vector<float> X((size_t)total_steps * HSSM_F, 0.0f);
+        vector<float> Z((size_t)total_steps * V, 0.0f);
         const double kl_w = 0.72;
-        for (const auto& seq : seqs) {
-            fill_n(st.s_fast, HSSM_D, 0.0f);
-            fill_n(st.s_mid, HSSM_D, 0.0f);
-            fill_n(st.s_slow, HSSM_D, 0.0f);
-            fill_n(st.z_lat, HSSM_D, 0.0f);
-            st.prev1 = st.prev2 = 0;
+
+        #pragma omp parallel for schedule(dynamic, 1)
+        for (size_t s = 0; s < seqs.size(); ++s) {
+            State st;
+            vector<float> feat(HSSM_F);
+            vector<double> p_teach;
+            int base = offsets[s];
+            const auto& seq = seqs[s];
             for (size_t t = 0; t + 1 < seq.size(); ++t) {
                 step_state(st, seq[t], feat.data(), 1);
+                int r = base + (int)t;
+                memcpy(&X[(size_t)r * HSSM_F], feat.data(), HSSM_F * sizeof(float));
                 int nxt = max(0, min(V - 1, seq[t + 1]));
                 if (use_kl_distill) {
                     teacher_probs_loo(seq, t, nxt, loo_w, p_teach);
                     double z_mean = 0.0;
+                    float* zr = &Z[(size_t)r * V];
                     for (int v = 0; v < V; ++v) {
                         double pv = kl_w * p_teach[v] + (v == nxt ? (1.0 - kl_w) : 0.0);
                         double lv = log(max(1e-5, pv));
-                        z_tgt[v] = lv;
+                        zr[v] = (float)lv;
                         z_mean += lv;
                     }
-                    z_mean /= V;
-                    for (int v = 0; v < V; ++v) z_tgt[v] -= z_mean;
-                }
-                for (int i = 0; i < HSSM_F; ++i) {
-                    double fi = feat[i] * weight;
-                    if (fi == 0.0) continue;
-                    if (use_kl_distill) {
-                        double* cr = &C_dst[(size_t)i * V];
-                        for (int v = 0; v < V; ++v) cr[v] += fi * z_tgt[v];
-                    } else {
-                        C_dst[(size_t)i * V + nxt] += fi;
-                    }
-                    double* gr = &G_dst[(size_t)i * HSSM_F];
-                    for (int j = i; j < HSSM_F; ++j) gr[j] += fi * feat[j];
-                    if (into_stream) {
-                        // Benna-Fusi slow structural scaffold transfer (15% anchors into deep memory)
-                        double* cm = &C_mat[(size_t)i * V];
-                        for (int v = 0; v < V; ++v) cm[v] += 0.15 * fi * (use_kl_distill ? z_tgt[v] : (v == nxt ? 1.0 : 0.0));
-                        double* gm = &G_mat[(size_t)i * HSSM_F];
-                        for (int j = i; j < HSSM_F; ++j) gm[j] += 0.15 * fi * feat[j];
-                    }
+                    float zm = (float)(z_mean / V);
+                    for (int v = 0; v < V; ++v) zr[v] -= zm;
+                } else {
+                    Z[(size_t)r * V + nxt] = 1.0f;
                 }
             }
         }
+
+        const int BLK = 1024;
+        vector<float> XT((size_t)HSSM_F * BLK);
+        vector<float> ZT((size_t)V * BLK);
+        int bn = 0;
+        auto flush = [&]() {
+            if (!bn) return;
+            #pragma omp parallel for schedule(dynamic, 8)
+            for (int i = 0; i < HSSM_F; ++i) {
+                const float* __restrict__ xi = &XT[(size_t)i * BLK];
+                double* __restrict__ gr = &G_dst[(size_t)i * HSSM_F];
+                for (int j = i; j < HSSM_F; ++j) {
+                    const float* __restrict__ xj = &XT[(size_t)j * BLK];
+                    double sm = 0.0;
+#pragma omp simd reduction(+:sm)
+                    for (int r = 0; r < bn; ++r) sm += (double)xi[r] * xj[r];
+                    gr[j] += weight * sm;
+                    if (into_stream) G_mat[(size_t)i * HSSM_F + j] += 0.15 * weight * sm;
+                }
+                double* __restrict__ cr = &C_dst[(size_t)i * V];
+                for (int v = 0; v < V; ++v) {
+                    const float* __restrict__ zv = &ZT[(size_t)v * BLK];
+                    double sm = 0.0;
+#pragma omp simd reduction(+:sm)
+                    for (int r = 0; r < bn; ++r) sm += (double)xi[r] * zv[r];
+                    cr[v] += weight * sm;
+                    if (into_stream) C_mat[(size_t)i * V + v] += 0.15 * weight * sm;
+                }
+            }
+            bn = 0;
+        };
+        for (int r = 0; r < total_steps; ++r) {
+            for (int i = 0; i < HSSM_F; ++i) XT[(size_t)i * BLK + bn] = X[(size_t)r * HSSM_F + i];
+            for (int v = 0; v < V; ++v) ZT[(size_t)v * BLK + bn] = Z[(size_t)r * V + v];
+            if (++bn == BLK) flush();
+        }
+        flush();
     }
 
     // Quantize FP32 Ridge readout [F x V] -> Transposed 2-Plane 1.58-bit T-MAC LUT [V x F_pad]
@@ -1768,12 +2125,13 @@ struct HoloDeltaTRMCore {
             }
 
             if (end < HSSM_F) {
+                #pragma omp parallel for schedule(static)
                 for (int f2 = end; f2 < HSSM_F; ++f2) {
+                    float* w2 = &W[(size_t)f2 * V];
                     for (int k = 0; k < cnt; ++k) {
                         double h = Hinv[(size_t)(st + k) * HSSM_F + f2];
                         if (fabs(h) < 1e-15) continue;
                         const double* er = &E_blk[(size_t)k * V];
-                        float* w2 = &W[(size_t)f2 * V];
                         for (int v = 0; v < V; ++v) w2[v] -= (float)(er[v] * h);
                     }
                 }
@@ -1785,11 +2143,11 @@ struct HoloDeltaTRMCore {
     void tmac_logits(const float* feat, vector<float>& logits) const {
         const int ng_pack = F_pad / 4;
         const int ng_sc = F_pad / HSSM_GS;
-        float fpad[1024]{};
+        float fpad[1152]{};
         memcpy(fpad, feat, HSSM_F * sizeof(float));
 
-        // Stack-resident 81-entry partial-sum LUT per 4-feature group (~80 KB, stays in L2 cache)
-        float lut[256 * 81];
+        // Stack-resident 81-entry partial-sum LUT per 4-feature group (~90 KB, stays in L2 cache)
+        float lut[288 * 81];
         for (int g = 0; g < ng_pack; ++g) {
             float x0 = fpad[4*g], x1 = fpad[4*g+1], x2 = fpad[4*g+2], x3 = fpad[4*g+3];
             float* lg = &lut[g * 81];
@@ -1835,57 +2193,55 @@ struct HoloDeltaTRMCore {
         for (size_t i = 0; i < C_eff.size(); ++i) C_eff[i] = C_mat[i] + C_stream[i];
 
         if (cal_seqs && !cal_seqs->empty()) {
-            vector<vector<float>> cal_feats;
-            vector<int> cal_tgts, cal_mo;
-            vector<vector<double>> cal_ng_sqrt;
-            vector<double> cal_h_ng;
-            vector<float> feat(HSSM_F);
-            State st;
             int lim = min((int)cal_seqs->size(), 60);
+            int cal_tot = 0;
+            vector<int> cal_off(lim + 1, 0);
             for (int s = 0; s < lim; ++s) {
-                fill_n(st.s_fast, HSSM_D, 0.0f);
-                fill_n(st.s_mid, HSSM_D, 0.0f);
-                fill_n(st.s_slow, HSSM_D, 0.0f);
-                fill_n(st.z_lat, HSSM_D, 0.0f);
-                st.prev1 = st.prev2 = 0;
+                cal_tot += max(0, (int)(*cal_seqs)[s].size() - 1);
+                cal_off[s + 1] = cal_tot;
+            }
+            vector<vector<float>> cal_feats(cal_tot);
+            vector<int> cal_tgts(cal_tot), cal_mo(cal_tot);
+            vector<vector<double>> cal_ng_log(cal_tot);
+            vector<double> cal_h_ng(cal_tot, 0.0);
+
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int s = 0; s < lim; ++s) {
+                State st;
+                vector<float> feat(HSSM_F);
                 vector<int> ctx;
+                int base = cal_off[s];
                 for (size_t t = 0; t + 1 < (*cal_seqs)[s].size(); ++t) {
                     ctx.push_back((*cal_seqs)[s][t]);
                     step_state(st, (*cal_seqs)[s][t], feat.data(), 1);
-                    cal_feats.push_back(feat);
-                    cal_tgts.push_back(max(0, min(V - 1, (*cal_seqs)[s][t + 1])));
+                    int idx = base + (int)t;
+                    cal_feats[idx] = feat;
+                    cal_tgts[idx] = max(0, min(V - 1, (*cal_seqs)[s][t + 1]));
 
-                    vector<double> p_s(V);
-                    for (int v = 0; v < V; ++v) p_s[v] = (double)uni[v] / total_toks;
+                    vector<double> p_s;
+                    kn_probs(ctx, ctx.size() - 1, -1, 0, p_s);
                     int m = 0;
                     size_t ep = ctx.size() - 1;
                     for (int ord = 1; ord <= 6; ++ord) {
                         if ((int)ctx.size() < ord) break;
-                        auto it = suf_tbl[ord].find(hctx(ctx, ep, ord));
-                        if (it != suf_tbl[ord].end()) {
-                            int cs = 0; for (const auto& kv : it->second) cs += kv.second;
-                            m = ord;
-                            double lam = (double)cs / (cs + 1.0);
-                            for (int v = 0; v < V; ++v) p_s[v] *= (1.0 - lam);
-                            for (const auto& kv : it->second) p_s[kv.first] += lam * kv.second / cs;
-                        }
+                        if (suf_tbl[ord].count(hctx(ctx, ep, ord))) m = ord;
                     }
                     double hn = 0.0;
-                    vector<double> sq(V);
+                    vector<double> lp(V);
                     for (int v = 0; v < V; ++v) {
                         if (p_s[v] > 1e-9) hn -= p_s[v] * log(p_s[v]);
-                        sq[v] = sqrt(p_s[v] + 1e-12);
+                        lp[v] = log(p_s[v] + 1e-12);
                     }
-                    cal_mo.push_back(m);
-                    cal_h_ng.push_back(hn);
-                    cal_ng_sqrt.push_back(move(sq));
+                    cal_mo[idx] = m;
+                    cal_h_ng[idx] = hn;
+                    cal_ng_log[idx] = move(lp);
                 }
             }
             if (!cal_feats.empty()) {
-                double best_ce = 1e9, best_t = 1.05;
+                double best_ce = 1e9, best_t = 1.15;
                 vector<float> best_W;
                 vector<double> best_Hinv;
-                vector<double> alphas = {max(10.0, alpha * 0.40), max(14.0, alpha * 0.65), alpha};
+                vector<double> alphas = {max(12.0, alpha * 0.45), max(16.0, alpha * 0.72), alpha};
                 for (double cand_a : alphas) {
                     vector<float> W_cand;
                     vector<double> L, Hinv;
@@ -1893,8 +2249,9 @@ struct HoloDeltaTRMCore {
                     cholesky_inverse(L, HSSM_F, Hinv);
                     quantize_tmac_2plane_gptq(W_cand, Hinv);
                     vector<vector<float>> raw(cal_feats.size());
+                    #pragma omp parallel for schedule(static)
                     for (size_t k = 0; k < cal_feats.size(); ++k) tmac_logits(cal_feats[k].data(), raw[k]);
-                    for (double T : {0.90, 1.05, 1.25}) {
+                    for (double T : {0.95, 1.15, 1.35}) {
                         double ce = 0.0;
                         for (size_t k = 0; k < raw.size(); ++k) {
                             float mx = -1e9f;
@@ -1913,13 +2270,15 @@ struct HoloDeltaTRMCore {
                 if (!best_W.empty()) {
                     quantize_tmac_2plane_gptq(best_W, best_Hinv);
                     vector<vector<float>> raw(cal_feats.size());
+                    #pragma omp parallel for schedule(static)
                     for (size_t k = 0; k < cal_feats.size(); ++k) tmac_logits(cal_feats[k].data(), raw[k]);
 
-                    // Jointly calibrate Precision-Gated Tsallis-Hellinger Arbitration (T, b, s, e) on cal_seqs
+                    // Calibrate Cortical Geometric Product-of-Experts (PoE) Arbitration (T, b, s, e)
                     double best_joint = 1e9, jb = 0.0, js = 0.15, je = 0.20, jT = best_t;
-                    for (double T : {0.95, 1.15, 1.35, 1.55}) {
-                        vector<vector<double>> ph_sq(raw.size(), vector<double>(V));
+                    for (double T : {0.75, 0.95, 1.15, 1.35}) {
+                        vector<vector<double>> ph_log(raw.size(), vector<double>(V));
                         vector<double> hh(raw.size(), 0.0);
+                        #pragma omp parallel for schedule(static)
                         for (size_t k = 0; k < raw.size(); ++k) {
                             float mx = -1e9f;
                             for (int v = 0; v < V; ++v) mx = max(mx, (float)(raw[k][v] / T));
@@ -1930,27 +2289,31 @@ struct HoloDeltaTRMCore {
                             for (int v = 0; v < V; ++v) {
                                 p[v] /= sm;
                                 if (p[v] > 1e-9) ent -= p[v] * log(p[v]);
-                                ph_sq[k][v] = sqrt(p[v] + 1e-12);
+                                ph_log[k][v] = log(p[v] + 1e-12);
                             }
                             hh[k] = ent;
                         }
-                        for (double b : {0.0, 0.15, 0.30}) for (double s : {0.10, 0.20, 0.30}) for (double e : {0.10, 0.20, 0.35}) {
+                        for (double b : {-0.15, 0.0, 0.15, 0.30}) for (double s : {0.08, 0.18, 0.28}) for (double e : {0.08, 0.20, 0.35}) {
                             double ce = 0.0;
+                            #pragma omp parallel for reduction(+:ce) schedule(static)
                             for (size_t k = 0; k < raw.size(); ++k) {
                                 double z = -1.2 + b * 2.0 + s * max(0, cal_mo[k] - 1) * 1.5 + e * (hh[k] - cal_h_ng[k]);
                                 double wn = 1.0 / (1.0 + exp(-z));
                                 double w1 = 1.0 - wn;
-                                double Z = 0.0, pt = 0.0;
-                                const double* a = ph_sq[k].data();
-                                const double* c = cal_ng_sqrt[k].data();
-                                int tgt = cal_tgts[k];
+                                const double* a = ph_log[k].data();
+                                const double* c = cal_ng_log[k].data();
+                                double mx = -1e9;
+                                double lt = 0.0;
+                                vector<double> lg_poe(V);
                                 for (int v = 0; v < V; ++v) {
-                                    double u = w1 * a[v] + wn * c[v];
-                                    double val = u * u;
-                                    Z += val;
-                                    if (v == tgt) pt = val;
+                                    double lv = w1 * a[v] + wn * c[v];
+                                    lg_poe[v] = lv;
+                                    if (lv > mx) mx = lv;
                                 }
-                                ce += -log(pt / max(1e-12, Z) + 1e-9);
+                                double Z = 0.0;
+                                for (int v = 0; v < V; ++v) Z += exp(lg_poe[v] - mx);
+                                lt = lg_poe[cal_tgts[k]];
+                                ce += -(lt - mx - log(max(1e-12, Z)));
                             }
                             ce /= raw.size();
                             if (ce < best_joint) {
@@ -2050,24 +2413,16 @@ struct HoloDeltaTRMCore {
         }
         if (loops_used) *loops_used = used;
 
-        vector<double> p_s(V);
-        for (int v = 0; v < V; ++v) p_s[v] = (double)uni[v] / total_toks;
-        int max_ord = 0;
+        vector<double> p_s;
         size_t end_pos = ctx.size() - 1;
+        kn_probs(ctx, end_pos, -1, 0, p_s);
+        int max_ord = 0;
         for (int ord = 1; ord <= 6; ++ord) {
             if ((int)ctx.size() < ord) break;
-            auto it = suf_tbl[ord].find(hctx(ctx, end_pos, ord));
-            if (it != suf_tbl[ord].end()) {
-                int cs = 0;
-                for (const auto& kv : it->second) cs += kv.second;
-                max_ord = ord;
-                double lam = (double)cs / (cs + 1.0);
-                for (int v = 0; v < V; ++v) p_s[v] *= (1.0 - lam);
-                for (const auto& kv : it->second) p_s[kv.first] += lam * kv.second / cs;
-            }
+            if (suf_tbl[ord].count(hctx(ctx, end_pos, ord))) max_ord = ord;
         }
 
-        // Precision-Gated Tsallis-Hellinger (q=0.50) Basal-Ganglia Arbitration
+        // Geometric Product-of-Experts (PoE) Cortical Arbitration
         double h_holo = 0.0, h_ng = 0.0;
         for (int v = 0; v < V; ++v) {
             if (p_h[v] > 1e-9) h_holo -= p_h[v] * log(p_h[v]);
@@ -2077,10 +2432,15 @@ struct HoloDeltaTRMCore {
         double w_ng = 1.0 / (1.0 + exp(-z_arb));
         double w_h = 1.0 - w_ng;
         vector<double> p(V);
+        double mx_poe = -1e9;
+        for (int v = 0; v < V; ++v) {
+            double lv = w_h * log(p_h[v] + 1e-12) + w_ng * log(p_s[v] + 1e-12);
+            p[v] = lv;
+            if (lv > mx_poe) mx_poe = lv;
+        }
         double z_norm = 0.0;
         for (int v = 0; v < V; ++v) {
-            double u = w_h * sqrt(p_h[v] + 1e-12) + w_ng * sqrt(p_s[v] + 1e-12);
-            p[v] = u * u;
+            p[v] = exp(p[v] - mx_poe);
             z_norm += p[v];
         }
         double inv_zn = 1.0 / max(1e-12, z_norm);
@@ -2158,7 +2518,7 @@ struct HoloDeltaTRMCore {
 
     vector<int> generate(const string& prompt_text, const BPETokenizer& tok,
                          int max_new_tokens, float temperature, int top_k, mt19937& rng,
-                         double* avg_loops_out = nullptr) const {
+                         double* avg_loops_out = nullptr, const vector<string>* wm_facts = nullptr) const {
         State st;
         auto prompt_ids = tok.encode(prompt_text, true, false);
         vector<int> ctx;
@@ -2171,12 +2531,51 @@ struct HoloDeltaTRMCore {
         else ctx.push_back(prompt_ids.back());
         bind_fast_context(st, prompt_text, tok);
 
+        // Prefrontal Working-Memory Token Attractor (soft activation + inhibition of return)
+        vector<double> wm_focus(V, 0.0);
+        bool has_wm_focus = false;
+        if (wm_facts && !wm_facts->empty()) {
+            for (const string& wf : *wm_facts) {
+                for (int tid : tok.encode(wf, false, false)) {
+                    if (tid >= BPETokenizer::BASE_VOCAB && tid < V) {
+                        string pc = to_lower_ascii(tok.token_piece(tid));
+                        size_t alnum_n = 0;
+                        for (unsigned char ch : pc) if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) alnum_n++;
+                        if (alnum_n >= 2) {
+                            wm_focus[tid] += 1.0;
+                            has_wm_focus = true;
+                        }
+                    }
+                }
+            }
+        }
+
         vector<int> generated;
+        string emitted_text;
         long long total_loops = 0;
         for (int step = 0; step < max_new_tokens; ++step) {
             int loops = 1;
             auto probs = next_probs(st, ctx, true, true, &loops);
             total_loops += loops;
+
+            if (has_wm_focus) {
+                double psum = 0.0;
+                for (int v = 0; v < V; ++v) {
+                    if (wm_focus[v] > 0.0) probs[v] *= exp(min(1.4, 0.50 * wm_focus[v]));
+                    psum += probs[v];
+                }
+                if (psum > 1e-12) {
+                    double inv = 1.0 / psum;
+                    for (int v = 0; v < V; ++v) probs[v] *= inv;
+                }
+            }
+
+            if (step == 0) {
+                for (int v = 0; v < V; ++v) {
+                    string pc = tok.token_piece(v);
+                    if (pc == "\n" || pc == "." || pc == "," || pc == "?" || pc == ":") probs[v] *= 0.01;
+                }
+            }
 
             vector<pair<double, int>> cands(V);
             for (int v = 0; v < V; ++v) cands[v] = {probs[v], v};
@@ -2205,7 +2604,16 @@ struct HoloDeltaTRMCore {
             if (next_tok == BPETokenizer::TOK_EOS) break;
             generated.push_back(next_tok);
             ctx.push_back(next_tok);
-            if (tok.token_piece(next_tok) == "\n" && generated.size() > 3) break;
+            if (has_wm_focus && next_tok >= 0 && next_tok < V) wm_focus[next_tok] *= 0.15;
+
+            string piece = tok.token_piece(next_tok);
+            char prev_ch = emitted_text.empty() ? '\0' : emitted_text.back();
+            emitted_text += piece;
+            if (piece == "\n" && generated.size() > 3) break;
+            if (!piece.empty() && piece.back() == '.' && generated.size() >= 8) {
+                char before_dot = (piece.size() >= 2) ? piece[piece.size() - 2] : prev_ch;
+                if (!isdigit((unsigned char)before_dot)) break;
+            }
         }
         if (avg_loops_out) {
             *avg_loops_out = generated.empty() ? 1.0 : (double)total_loops / generated.size();
@@ -2216,7 +2624,7 @@ struct HoloDeltaTRMCore {
     bool save(const string& path) const {
         ofstream f(path, ios::binary);
         if (!f) return false;
-        const char magic[8] = {'H','S','S','M','0','0','0','5'};
+        const char magic[8] = {'H','S','S','M','0','0','0','7'};
         f.write(magic, 8);
         f.write((char*)&V, sizeof(V));
         f.write((char*)&F_pad, sizeof(F_pad));
@@ -2225,9 +2633,11 @@ struct HoloDeltaTRMCore {
         f.write((char*)&arb_s, sizeof(arb_s));
         f.write((char*)&arb_e, sizeof(arb_e));
         f.write((char*)&total_toks, sizeof(total_toks));
+        f.write((char*)&total_bigrams, sizeof(total_bigrams));
         f.write((char*)tok_vec.data(), tok_vec.size() * sizeof(float));
         f.write((char*)W_rec.data(), W_rec.size() * sizeof(float));
         f.write((char*)W_lat.data(), W_lat.size() * sizeof(float));
+        f.write((char*)W_c2.data(), W_c2.size() * sizeof(float));
         f.write((char*)ff_s1.data(), ff_s1.size());
         f.write((char*)ff_s2.data(), ff_s2.size());
         f.write((char*)ff_gamma.data(), ff_gamma.size() * sizeof(float));
@@ -2240,6 +2650,7 @@ struct HoloDeltaTRMCore {
         f.write((char*)W_scale0.data(), W_scale0.size() * sizeof(float));
         f.write((char*)W_scale1.data(), W_scale1.size() * sizeof(float));
         f.write((char*)uni.data(), uni.size() * sizeof(int));
+        f.write((char*)cont_cnt.data(), cont_cnt.size() * sizeof(int));
         for (int ord = 1; ord <= 6; ++ord) {
             int n_keys = (int)suf_tbl[ord].size();
             f.write((char*)&n_keys, sizeof(n_keys));
@@ -2263,24 +2674,23 @@ struct HoloDeltaTRMCore {
         if (!f) return false;
         char magic[8]{};
         f.read(magic, 8);
-        bool is_v5 = (memcmp(magic, "HSSM0005", 8) == 0);
-        bool is_v4 = (memcmp(magic, "HSSM0004", 8) == 0);
-        if (!is_v5 && !is_v4) return false;
+        bool is_v7 = (memcmp(magic, "HSSM0007", 8) == 0);
+        if (!is_v7) return false;
         int v_in = 0, fpad_in = 0;
         f.read((char*)&v_in, sizeof(v_in));
         f.read((char*)&fpad_in, sizeof(fpad_in));
         if (v_in <= 0 || v_in > 30000 || fpad_in != ((HSSM_F + HSSM_GS - 1) / HSSM_GS) * HSSM_GS) return false;
         init(v_in);
         f.read((char*)&logit_temp, sizeof(logit_temp));
-        if (is_v5) {
-            f.read((char*)&arb_b, sizeof(arb_b));
-            f.read((char*)&arb_s, sizeof(arb_s));
-            f.read((char*)&arb_e, sizeof(arb_e));
-        }
+        f.read((char*)&arb_b, sizeof(arb_b));
+        f.read((char*)&arb_s, sizeof(arb_s));
+        f.read((char*)&arb_e, sizeof(arb_e));
         f.read((char*)&total_toks, sizeof(total_toks));
+        f.read((char*)&total_bigrams, sizeof(total_bigrams));
         f.read((char*)tok_vec.data(), tok_vec.size() * sizeof(float));
         f.read((char*)W_rec.data(), W_rec.size() * sizeof(float));
         f.read((char*)W_lat.data(), W_lat.size() * sizeof(float));
+        f.read((char*)W_c2.data(), W_c2.size() * sizeof(float));
         f.read((char*)ff_s1.data(), ff_s1.size());
         f.read((char*)ff_s2.data(), ff_s2.size());
         f.read((char*)ff_gamma.data(), ff_gamma.size() * sizeof(float));
@@ -2293,6 +2703,7 @@ struct HoloDeltaTRMCore {
         f.read((char*)W_scale0.data(), W_scale0.size() * sizeof(float));
         f.read((char*)W_scale1.data(), W_scale1.size() * sizeof(float));
         f.read((char*)uni.data(), uni.size() * sizeof(int));
+        f.read((char*)cont_cnt.data(), cont_cnt.size() * sizeof(int));
         for (int ord = 1; ord <= 6; ++ord) {
             int n_keys = 0;
             f.read((char*)&n_keys, sizeof(n_keys));
@@ -2350,11 +2761,28 @@ struct SplitBrainEngine {
         return ss.str();
     }
 
-    static string build_grounding_corpus(const DynamicHoloMemory& m) {
+    static string build_fact_compact_qa(const FactRecord& f) {
+        string rlow = to_lower_ascii(f.relation);
+        bool is_id_rel = (rlow == "adalah" || rlow == "merupakan" || rlow == "menggunakan" ||
+                          rlow == "menyebabkan" || rlow == "memiliki" || rlow == "mengatur" ||
+                          rlow == "menghubungkan" || rlow == "memproses" || rlow == "menghasilkan");
+        if (is_id_rel) {
+            return "Context: " + f.subject + " " + f.relation + " " + f.object +
+                   ".\nQuestion: Apa itu " + f.subject + "?\nAnswer: " +
+                   f.subject + " " + f.relation + " " + f.object + ".\n";
+        }
+        return "Context: " + f.subject + " " + f.relation + " " + f.object +
+               ".\nQuestion: What is " + f.subject + "?\nAnswer: " +
+               f.subject + " " + f.relation + " " + f.object + ".\n";
+    }
+
+    static string build_grounding_corpus(const DynamicHoloMemory& m, size_t core_seed_count = 14) {
         ostringstream ss;
-        for (const auto& f : m.facts) {
+        for (size_t i = 0; i < m.facts.size(); ++i) {
+            const auto& f = m.facts[i];
             if (!f.active) continue;
-            ss << build_fact_qa_corpus(f);
+            if (i < core_seed_count) ss << build_fact_qa_corpus(f);
+            else ss << build_fact_compact_qa(f);
         }
         return ss.str();
     }
@@ -2401,6 +2829,232 @@ struct SplitBrainEngine {
         }
     }
 
+    static bool is_pronoun_or_fragment_subj(const string& subj) {
+        string low = to_lower_ascii(trim_ws(subj));
+        static const unordered_set<string> bad = {
+            "it","this","that","they","these","those","he","she","we","you","there","here",
+            "ini","itu","hal","hal ini","hal tersebut","ia","dia","mereka","yang","the","a","an",
+            "in","on","at","for","with","from","by","as","however","therefore","moreover"
+        };
+        if (bad.count(low)) return true;
+        if (low.rfind("this ", 0) == 0 || low.rfind("these ", 0) == 0 ||
+            low.rfind("those ", 0) == 0 || low.rfind("such ", 0) == 0 ||
+            low.rfind("hal ", 0) == 0) return true;
+        auto ws = DynamicHoloMemory::dg_words(low);
+        if (ws.empty() || (ws.size() == 1 && (ws[0].size() < 3 || DynamicHoloMemory::is_dg_stop(ws[0])))) return true;
+        return false;
+    }
+
+    // Biophysical ACh Coherence Gate + LTD Contradiction Check
+    bool ach_coherence_check(const string& sent, const string& subj, const string& rel, const string& obj,
+                             string& reason, int& ltd_unlearn_fid, bool allow_ltd_check) const {
+        ltd_unlearn_fid = -1;
+        if (sent.size() < 18) { reason = "too_short"; return false; }
+        string low = to_lower_ascii(sent);
+        for (const char* spam : {"free crypto","click here","http://","https://","buy now","subscribe now","win prize"}) {
+            if (low.find(spam) != string::npos) { reason = "spam_noise"; return false; }
+        }
+        int alpha = 0, non_sp = 0;
+        for (unsigned char c : sent) {
+            if (c != ' ' && c != '\t') {
+                non_sp++;
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) alpha++;
+            }
+        }
+        if (non_sp == 0 || (double)alpha / non_sp < 0.44) { reason = "low_alpha_noise"; return false; }
+
+        auto ws = DynamicHoloMemory::dg_words(low);
+        if (ws.size() < 4) { reason = "low_content"; return false; }
+        int consec = 1;
+        unordered_set<string> uniq;
+        for (size_t i = 0; i < ws.size(); ++i) {
+            uniq.insert(ws[i]);
+            if (i > 0 && ws[i] == ws[i - 1]) {
+                if (++consec >= 3) { reason = "repetitive_noise"; return false; }
+            } else {
+                consec = 1;
+            }
+        }
+        if (ws.size() >= 6 && (double)uniq.size() / ws.size() < 0.45) {
+            reason = "low_entropy_repetition";
+            return false;
+        }
+        if (subj.empty() || rel.empty() || obj.empty() || is_pronoun_or_fragment_subj(subj)) {
+            reason = "fragment_or_pronoun";
+            return false;
+        }
+        if (obj.size() < 6) { reason = "short_object"; return false; }
+
+        if (allow_ltd_check) {
+            string s_low = to_lower_ascii(subj);
+            string r_low = to_lower_ascii(rel);
+            string o_low = to_lower_ascii(obj);
+            bool has_neg = (o_low.find("zero ") != string::npos || o_low.find("never ") != string::npos ||
+                            o_low.find("no ") != string::npos || o_low.find("tidak ") != string::npos ||
+                            o_low.find("bukan ") != string::npos || o_low.find("without ") != string::npos);
+            auto s_fp = mem.encode_dg_vec(subj, false);
+            auto o_fp = mem.encode_dg_vec(obj, false);
+            for (const auto& f : mem.facts) {
+                if (!f.active) continue;
+                bool same_subj = (to_lower_ascii(f.subject) == s_low);
+                if (!same_subj && f.id < mem.dg_subj_fp.size()) {
+                    if (DynamicHoloMemory::dg_cosine(s_fp, mem.dg_subj_fp[f.id]) > 0.88f) same_subj = true;
+                }
+                if (!same_subj) continue;
+                string fr_low = to_lower_ascii(f.relation);
+                bool same_rel = (fr_low == r_low) ||
+                                ((fr_low == "is" || fr_low == "adalah" || fr_low == "merupakan") &&
+                                 (r_low == "is" || r_low == "adalah" || r_low == "merupakan")) ||
+                                ((fr_low == "uses" || fr_low == "menggunakan") &&
+                                 (r_low == "uses" || r_low == "menggunakan")) ||
+                                ((fr_low == "stores" || fr_low == "separates") && has_neg);
+                if (same_rel && f.id < mem.dg_obj_fp.size()) {
+                    float o_sim = DynamicHoloMemory::dg_cosine(o_fp, mem.dg_obj_fp[f.id]);
+                    if (o_sim < 0.22f || has_neg) {
+                        ltd_unlearn_fid = (int)f.id;
+                        reason = "ltd_contradiction";
+                        return true;
+                    }
+                }
+            }
+        }
+        reason = "ltp_capture";
+        return true;
+    }
+
+    static bool extract_triple_from_sentence(const string& sent, string& subj, string& rel, string& obj, bool strict_pivots) {
+        static const vector<string> pivots = {
+            " -> ", " uses ", " menggunakan ", " achieves ", " mencapai ", " accelerates ", " mempercepat ",
+            " updates ", " memperbarui ", " stores ", " menyimpan ", " separates ", " memisahkan ",
+            " converts ", " mengubah ", " causes ", " menyebabkan ", " triggers ", " memicu ",
+            " enables ", " memungkinkan ", " prevents ", " mencegah ", " explains ", " menjelaskan ",
+            " governs ", " mengatur ", " transfers ", " mentransfer ", " menghubungkan ", " connects ",
+            " produces ", " menghasilkan ", " processes ", " memproses ", " regulates ", " encodes ",
+            " modulates ", " memodulasi ", " inhibits ", " menghambat ", " suppresses ", " menekan ",
+            " reduces ", " mengurangi ", " menurunkan ", " increases ", " meningkatkan ",
+            " strengthens ", " memperkuat ", " weakens ", " melemahkan ", " stabilizes ", " menstabilkan ",
+            " refers to ", " consists of ", " terdiri dari ", " involves ", " melibatkan ",
+            " adalah ", " merupakan ", " ialah ", " is a ", " is an ", " is ", " are ", " has ", " memiliki ",
+            " combines ", " menggabungkan "
+        };
+        string low = to_lower_ascii(sent);
+        subj.clear(); rel.clear(); obj.clear();
+        size_t best_pos = string::npos;
+        string best_piv;
+        for (const string& piv : pivots) {
+            size_t pos = low.find(piv);
+            if (pos != string::npos && pos >= 3 && pos + piv.size() + 4 <= sent.size() && pos < best_pos) {
+                best_pos = pos;
+                best_piv = piv;
+            }
+        }
+        if (best_pos != string::npos) {
+            subj = trim_ws(sent.substr(0, best_pos));
+            rel = trim_ws(best_piv);
+            if (rel == "->") rel = "leads_to";
+            obj = trim_ws(sent.substr(best_pos + best_piv.size()));
+            if (subj.size() <= 54 && obj.size() <= 150) return true;
+            subj.clear(); rel.clear(); obj.clear();
+        }
+
+        // Structural Verb-Morphology Predicate Extractor (generalizes to unseen EN/ID verbs!)
+        vector<string> toks, ltoks;
+        vector<size_t> starts;
+        for (size_t i = 0; i < sent.size();) {
+            while (i < sent.size() && isspace((unsigned char)sent[i])) i++;
+            if (i >= sent.size()) break;
+            size_t j = i;
+            while (j < sent.size() && !isspace((unsigned char)sent[j])) j++;
+            string raw = sent.substr(i, j - i);
+            string lw = to_lower_ascii(raw);
+            while (!lw.empty() && !isalnum((unsigned char)lw.back())) lw.pop_back();
+            toks.push_back(raw);
+            ltoks.push_back(lw);
+            starts.push_back(i);
+            i = j;
+        }
+        static const unordered_set<string> preps = {
+            "after","before","during","with","by","for","from","in","on","at","to","of",
+            "pada","setelah","sebelum","selama","dengan","oleh","untuk","dari","di","ke"
+        };
+        static const unordered_set<string> morph_verbs = {
+            "undergo","undergoes","replay","replays","bind","binds","gate","gates",
+            "amplify","amplifies","couple","couples","project","projects","drive","drives",
+            "replace","replaces","eliminate","eliminates","form","forms","shape","shapes"
+        };
+        auto is_finite_verb = [&](size_t idx) -> bool {
+            if (idx == 0 || idx + 1 >= ltoks.size()) return false;
+            const string& w = ltoks[idx];
+            if (w.size() < 4 || preps.count(ltoks[idx - 1])) return false;
+            if (morph_verbs.count(w)) return true;
+            if ((w.rfind("meng", 0) == 0 || w.rfind("meny", 0) == 0 || w.rfind("mem", 0) == 0 ||
+                 w.rfind("men", 0) == 0 || w.rfind("ber", 0) == 0) && w.size() >= 6) return true;
+            if (w.size() >= 5 && (w.rfind("ates") == w.size() - 4 || w.rfind("izes") == w.size() - 4 ||
+                w.rfind("ises") == w.size() - 4 || w.rfind("ifies") == w.size() - 5)) return true;
+            if (w.size() >= 6 && w.rfind("ed") == w.size() - 2 && idx <= ltoks.size() / 2) return true;
+            return false;
+        };
+        for (size_t i = 1; i + 1 < ltoks.size() && i <= 6; ++i) {
+            if (is_finite_verb(i)) {
+                subj = trim_ws(sent.substr(0, starts[i]));
+                rel = ltoks[i];
+                obj = trim_ws(sent.substr(starts[i] + toks[i].size()));
+                if (!subj.empty() && subj.size() <= 54 && obj.size() >= 6 && obj.size() <= 150) return true;
+                subj.clear(); rel.clear(); obj.clear();
+            }
+        }
+        if (!strict_pivots) {
+            size_t sp1 = sent.find(' ');
+            size_t sp2 = (sp1 != string::npos) ? sent.find(' ', sp1 + 1) : string::npos;
+            size_t sp3 = (sp2 != string::npos) ? sent.find(' ', sp2 + 1) : string::npos;
+            if (sp2 != string::npos && sp3 != string::npos && sp3 + 5 < sent.size()) {
+                subj = trim_ws(sent.substr(0, sp2));
+                rel = trim_ws(sent.substr(sp2 + 1, sp3 - sp2 - 1));
+                obj = trim_ws(sent.substr(sp3 + 1));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int mine_corpus_facts(const string& corpus_text, int max_facts = 205) {
+        int mined = 0;
+        string cur;
+        unordered_set<string> seen_subj;
+        for (const auto& f : mem.facts) seen_subj.insert(to_lower_ascii(f.subject));
+
+        auto process_sent = [&](const string& raw_s) {
+            if (mined >= max_facts) return;
+            string s = trim_ws(raw_s);
+            if (s.size() < 26 || s.size() > 190) return;
+            string subj, rel, obj, reason;
+            int ltd_fid = -1;
+            if (!extract_triple_from_sentence(s, subj, rel, obj, true)) return;
+            if (!ach_coherence_check(s, subj, rel, obj, reason, ltd_fid, false)) return;
+            string slow = to_lower_ascii(subj);
+            if (seen_subj.count(slow)) return;
+            seen_subj.insert(slow);
+            mem.upsert_fact(subj, rel, obj, tok);
+            mined++;
+        };
+
+        for (size_t i = 0; i < corpus_text.size(); ++i) {
+            char c = corpus_text[i];
+            if (c == '\n' || c == ';') {
+                process_sent(cur);
+                cur.clear();
+            } else if (c == '.' && (i + 1 >= corpus_text.size() || !isdigit((unsigned char)corpus_text[i + 1]))) {
+                process_sent(cur);
+                cur.clear();
+            } else {
+                cur.push_back(c);
+            }
+            if (mined >= max_facts) break;
+        }
+        if (mined < max_facts) process_sent(cur);
+        return mined;
+    }
+
     static string bilingual_dialogue_corpus() {
         return
             "Context: Split-Brain Edge AI separates Holo-Delta-TRM language core from external ECC-PQ-Holo memory.\n"
@@ -2438,12 +3092,21 @@ struct SplitBrainEngine {
             "Answer: It unbinds and subtracts the exact role-filler vector from the holographic superposition and clears the index entry.\n"
             "Context: Fastfood Koopman transforms state vectors into 512 orthogonal Fourier cos and sin observables in O(D log D).\n"
             "Question: Apa fungsi Fastfood Koopman di inti state-space?\n"
-            "Answer: Fastfood Koopman mengangkat dinamika nonlinier state menjadi fitur Fourier linier sehingga mudah dipisahkan oleh Ridge analitik.\n";
+            "Answer: Fastfood Koopman mengangkat dinamika nonlinier state menjadi fitur Fourier linier sehingga mudah dipisahkan oleh Ridge analitik.\n"
+            "Context: BitNet b1.58 uses ternary weights {-1, 0, +1} eliminating floating-point MatMul and achieves 0.4 to 1.2 GB RAM footprint for 2B models on ARM CPU.\n"
+            "Question: Bagaimana bobot terner 1.58-bit menghemat pemakaian RAM model 2B di ARM?\n"
+            "Answer: Bobot terner 1.58-bit mengganti bobot FP16 menjadi {-1, 0, +1} tanpa MatMul floating-point sehingga model 2B hanya memakai 0.4 hingga 1.2 GB RAM di ARM CPU.\n";
     }
 
-    void train_from_scratch(double ridge_alpha = 36.0) {
-        auto t0 = chrono::high_resolution_clock::now();
-
+    static string load_curated_corpus() {
+        ifstream cf("./engine/corpus/knowledge_corpus.txt");
+        if (cf) {
+            ostringstream ss;
+            ss << cf.rdbuf();
+            string content = ss.str();
+            if (content.size() > 300000) content.resize(300000);
+            if (content.size() > 8000) return content;
+        }
         string disk_corpus;
         for (const char* path : {"/usr/lib/python3.11/argparse.py", "/usr/lib/python3.11/json/__init__.py", "/usr/lib/python3.11/difflib.py"}) {
             ifstream f(path);
@@ -2462,50 +3125,71 @@ struct SplitBrainEngine {
                 }
             }
         }
+        return disk_corpus;
+    }
+
+    void train_from_scratch(double ridge_alpha = 36.0) {
+        auto t0 = chrono::high_resolution_clock::now();
+        string disk_corpus = load_curated_corpus();
 
         tok.init_base();
         mem.init();
         seed_initial_knowledge();
-        string qa_corpus = build_grounding_corpus(mem) + "\n" + bilingual_dialogue_corpus();
-        string full_corpus = qa_corpus + "\n" + qa_corpus + "\n" + qa_corpus + "\n" + disk_corpus;
+        mine_corpus_facts(disk_corpus, 205);
+        string core_qa = build_grounding_corpus(mem, 14) + "\n" + bilingual_dialogue_corpus();
+        string full_corpus = core_qa + "\n" + disk_corpus;
 
-        tok.train(full_corpus, 520);
+        tok.train(full_corpus, 1000);
         mem.init();
         seed_initial_knowledge();
-        qa_corpus = build_grounding_corpus(mem) + "\n" + bilingual_dialogue_corpus();
+        mine_corpus_facts(disk_corpus, 205);
 
-        vector<vector<int>> qa_seqs = parse_qa_blocks(qa_corpus);
+        string seed_qa_txt;
+        for (size_t i = 0; i < min<size_t>(14, mem.facts.size()); ++i) {
+            if (mem.facts[i].active) seed_qa_txt += build_fact_qa_corpus(mem.facts[i]);
+        }
+        seed_qa_txt += "\n" + bilingual_dialogue_corpus();
+        string mined_qa_txt;
+        for (size_t i = 14; i < mem.facts.size(); ++i) {
+            if (mem.facts[i].active) mined_qa_txt += build_fact_compact_qa(mem.facts[i]);
+        }
+
+        vector<vector<int>> seed_qa_seqs = parse_qa_blocks(seed_qa_txt);
+        vector<vector<int>> mined_qa_seqs = parse_qa_blocks(mined_qa_txt);
         auto disk_ids = tok.encode(disk_corpus, false, false);
         size_t split_val = (disk_ids.size() * 72) / 100;
         size_t split_test = (disk_ids.size() * 80) / 100;
 
         vector<vector<int>> train_seqs, val_cal, unseen_prose;
-        for (size_t pos = 0; pos + 40 <= split_val; pos += 32) {
-            train_seqs.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
+        for (size_t pos = 0; pos + 44 <= split_val; pos += 40) {
+            train_seqs.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 44);
         }
-        for (size_t pos = split_val; pos + 40 <= split_test; pos += 32) {
-            val_cal.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
+        for (size_t pos = split_val; pos + 44 <= split_test; pos += 40) {
+            val_cal.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 44);
         }
-        for (size_t pos = split_test; pos + 40 <= disk_ids.size(); pos += 32) {
-            unseen_prose.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 40);
+        for (size_t pos = split_test; pos + 44 <= disk_ids.size(); pos += 40) {
+            unseen_prose.emplace_back(disk_ids.begin() + pos, disk_ids.begin() + pos + 44);
         }
 
         lm.init(tok.vocab_size, 20261215);
 
         vector<vector<int>> ppmi_seqs = train_seqs;
-        ppmi_seqs.insert(ppmi_seqs.end(), qa_seqs.begin(), qa_seqs.end());
+        ppmi_seqs.insert(ppmi_seqs.end(), seed_qa_seqs.begin(), seed_qa_seqs.end());
+        ppmi_seqs.insert(ppmi_seqs.end(), mined_qa_seqs.begin(), mined_qa_seqs.end());
         lm.init_ppmi_spectral(ppmi_seqs, 1, 0.20);
 
-        // Pass 1: Populate full teacher counts before LOO KL-Logit distillation
+        // Pass 1: Populate full Kneser-Ney teacher counts before LOO KL-Logit distillation
         lm.populate_teacher(train_seqs, 1.0);
-        if (!qa_seqs.empty()) lm.populate_teacher(qa_seqs, 4.0);
+        if (!seed_qa_seqs.empty()) lm.populate_teacher(seed_qa_seqs, 4.0);
+        if (!mined_qa_seqs.empty()) lm.populate_teacher(mined_qa_seqs, 2.0);
 
-        // Pass 2: ASKD LOO KL-Logit analytic distillation
+        // Pass 2: ASKD LOO Kneser-Ney KL-Logit analytic distillation
         lm.accumulate_sequences(train_seqs, 1.0, true, 1);
-        if (!qa_seqs.empty()) lm.accumulate_sequences(qa_seqs, 4.0, true, 4);
+        if (!seed_qa_seqs.empty()) lm.accumulate_sequences(seed_qa_seqs, 4.0, true, 4);
+        if (!mined_qa_seqs.empty()) lm.accumulate_sequences(mined_qa_seqs, 2.0, true, 2);
 
         lm.solve_analytic(ridge_alpha, val_cal.empty() ? &train_seqs : &val_cal);
-        mem.rebuild_dg_index({qa_corpus, disk_corpus});
+        mem.rebuild_dg_index({bilingual_dialogue_corpus(), disk_corpus});
 
         auto t1 = chrono::high_resolution_clock::now();
         last_unseen_ppl = unseen_prose.empty() ? 1.0 : lm.eval_ppl(unseen_prose);
@@ -2561,13 +3245,18 @@ struct SplitBrainEngine {
         return s.substr(a, b - a + 1);
     }
 
-    // Autonomous Raw-Text -> Relational Fact Extractor + SWR Sleep Consolidation (Zero Forgetting)
-    int consolidate_raw_text(const string& raw_text, double& ms_out) {
+    // Biophysical ACh Coherence Gate + LTD Contradiction Unlearning + SWR Sleep Consolidation
+    int consolidate_raw_text(const string& raw_text, double& ms_out, int* blocked_out = nullptr, int* ltd_out = nullptr) {
         auto t0 = chrono::high_resolution_clock::now();
         vector<string> sentences;
         string cur;
-        for (char c : raw_text) {
-            if (c == '.' || c == '\n' || c == '!' || c == ';') {
+        for (size_t i = 0; i < raw_text.size(); ++i) {
+            char c = raw_text[i];
+            if (c == '\n' || c == '!' || c == ';') {
+                string t = trim_ws(cur);
+                if (t.size() >= 14) sentences.push_back(t);
+                cur.clear();
+            } else if (c == '.' && (i + 1 >= raw_text.size() || !isdigit((unsigned char)raw_text[i + 1]))) {
                 string t = trim_ws(cur);
                 if (t.size() >= 14) sentences.push_back(t);
                 cur.clear();
@@ -2577,52 +3266,30 @@ struct SplitBrainEngine {
         }
         if (trim_ws(cur).size() >= 14) sentences.push_back(trim_ws(cur));
 
-        static const vector<string> pivots = {
-            " -> ", " uses ", " menggunakan ", " achieves ", " mencapai ", " accelerates ", " mempercepat ",
-            " updates ", " memperbarui ", " stores ", " menyimpan ", " separates ", " memisahkan ",
-            " converts ", " mengubah ", " causes ", " menyebabkan ", " triggers ", " memicu ",
-            " enables ", " memungkinkan ", " prevents ", " mencegah ", " explains ", " menjelaskan ",
-            " governs ", " mengatur ", " transfers ", " mentransfer ", " adalah ", " merupakan ",
-            " is ", " are ", " has ", " memiliki ", " combines ", " menggabungkan "
-        };
-
-        int extracted = 0;
-        ostringstream new_qa;
+        int extracted = 0, blocked = 0, ltd_count = 0;
+        ostringstream new_qa, verified_raw;
         for (const string& sent : sentences) {
-            string low = to_lower_ascii(sent);
-            string subj, rel, obj;
-            for (const string& piv : pivots) {
-                size_t pos = low.find(piv);
-                if (pos != string::npos && pos >= 3 && pos + piv.size() + 3 <= sent.size()) {
-                    subj = trim_ws(sent.substr(0, pos));
-                    rel = trim_ws(piv);
-                    if (rel == "->") rel = "leads_to";
-                    obj = trim_ws(sent.substr(pos + piv.size()));
-                    break;
-                }
+            string subj, rel, obj, reason;
+            int ltd_fid = -1;
+            if (!extract_triple_from_sentence(sent, subj, rel, obj, false) ||
+                !ach_coherence_check(sent, subj, rel, obj, reason, ltd_fid, true)) {
+                blocked++;
+                continue;
             }
-            if (subj.empty()) {
-                // Fallback clause split on 2nd space boundary
-                size_t sp1 = sent.find(' ');
-                size_t sp2 = (sp1 != string::npos) ? sent.find(' ', sp1 + 1) : string::npos;
-                size_t sp3 = (sp2 != string::npos) ? sent.find(' ', sp2 + 1) : string::npos;
-                if (sp2 != string::npos && sp3 != string::npos && sp3 + 4 < sent.size()) {
-                    subj = trim_ws(sent.substr(0, sp2));
-                    rel = trim_ws(sent.substr(sp2 + 1, sp3 - sp2 - 1));
-                    obj = trim_ws(sent.substr(sp3 + 1));
-                }
+            if (ltd_fid >= 0 && mem.delete_fact((uint32_t)ltd_fid)) {
+                ltd_count++;
             }
-            if (!subj.empty() && !rel.empty() && !obj.empty()) {
-                uint32_t fid = mem.upsert_fact(subj, rel, obj, tok);
-                new_qa << build_fact_qa_corpus(mem.facts[fid]);
-                extracted++;
-            }
+            uint32_t fid = mem.upsert_fact(subj, rel, obj, tok);
+            new_qa << build_fact_qa_corpus(mem.facts[fid]);
+            verified_raw << sent << ". ";
+            extracted++;
         }
 
-        // SWR Sleep Consolidation: interleaved replay of existing schemas + new knowledge stream
+        // SWR Sleep Consolidation: interleaved replay only on ACh-verified knowledge stream
+        string clean_stream = verified_raw.str();
         auto new_seqs = parse_qa_blocks(new_qa.str());
-        if (!raw_text.empty()) {
-            auto raw_ids = tok.encode(raw_text, true, true);
+        if (!clean_stream.empty()) {
+            auto raw_ids = tok.encode(clean_stream, true, true);
             for (size_t p = 0; p < raw_ids.size(); p += 48) {
                 size_t end_p = min(raw_ids.size(), p + 56);
                 if (end_p - p >= 6) new_seqs.emplace_back(raw_ids.begin() + p, raw_ids.begin() + end_p);
@@ -2636,12 +3303,35 @@ struct SplitBrainEngine {
                 lm.accumulate_sequences(replay_seqs, 0.25, true, 1, true, 1.0);
             }
             lm.solve_analytic(18.0, nullptr);
+            mem.rebuild_dg_index({clean_stream, bilingual_dialogue_corpus()});
+            save_all();
         }
-        mem.rebuild_dg_index({raw_text, bilingual_dialogue_corpus()});
-        save_all();
         auto t1 = chrono::high_resolution_clock::now();
         ms_out = chrono::duration<double, milli>(t1 - t0).count();
+        if (blocked_out) *blocked_out = blocked;
+        if (ltd_out) *ltd_out = ltd_count;
         return extracted;
+    }
+
+    static bool is_indonesian_query(const string& q) {
+        string low = to_lower_ascii(q);
+        static const unordered_set<string> id_markers = {
+            "apa","apakah","bagaimana","mengapa","kenapa","siapa","dimana","kapan","berapa",
+            "jelaskan","sebutkan","cara","fungsi","memakai","menghemat","hemat","otak","saraf",
+            "belajar","memori","bobot","terner","untuk","yang","dari","dan","di","pada","dengan",
+            "bagaimanakah","bisakah","terjadi","bekerja","sinapsis","hipokampus","jaringan"
+        };
+        for (const string& w : DynamicHoloMemory::dg_words(low)) {
+            if (id_markers.count(w)) return true;
+        }
+        return false;
+    }
+
+    static string format_fact_clause(const FactRecord& f) {
+        string rel = (f.relation == "leads_to") ? "leads to" : f.relation;
+        string obj = trim_ws(f.object);
+        while (!obj.empty() && obj.back() == '.') obj.pop_back();
+        return trim_ws(f.subject) + " " + rel + " " + obj;
     }
 
     string handle_command(const string& req) {
@@ -2651,7 +3341,7 @@ struct SplitBrainEngine {
             ostringstream out;
             out << fixed << setprecision(2);
             out << "{\"ok\":true"
-                << ",\"arch\":\"Holo-Delta-TRM + Fastfood Koopman + ASKD + Cholesky-GPTQ + Tsallis-Bayes + DG-Krotov + Benna-Fusi\""
+                << ",\"arch\":\"Holo-Delta-TRM (2-Level Cortical) + Fastfood Koopman + ASKD-KN(D=0.72) + Cholesky-GPTQ + Geometric-PoE + WorldSim-do + DG-Cognate\""
                 << ",\"vocabSize\":" << tok.vocab_size
                 << ",\"bpeMerges\":" << tok.merges.size()
                 << ",\"loopCount\":" << TRM_MAX_LOOPS
@@ -2756,10 +3446,13 @@ struct SplitBrainEngine {
                 return "{\"ok\":false,\"error\":\"text must contain at least one informative sentence\"}";
             }
             double ms = 0.0;
-            int extracted = consolidate_raw_text(raw, ms);
+            int blocked = 0, ltd = 0;
+            int extracted = consolidate_raw_text(raw, ms, &blocked, &ltd);
             ostringstream out;
             out << fixed << setprecision(2)
                 << "{\"ok\":true,\"factsExtracted\":" << extracted
+                << ",\"factsBlocked\":" << blocked
+                << ",\"ltdUnlearns\":" << ltd
                 << ",\"consolidateMs\":" << ms
                 << ",\"activeFacts\":" << mem.active_count()
                 << ",\"saturationPct\":" << mem.avg_saturation_pct() << "}";
@@ -2768,52 +3461,223 @@ struct SplitBrainEngine {
 
         if (cmd == "chat") {
             string prompt = json_get_str(req, "prompt");
-            int max_toks = max(8, min(48, json_get_int(req, "maxTokens", 32)));
+            int max_toks = max(8, min(96, json_get_int(req, "maxTokens", 64)));
             float temp = (float)max(0.0, min(1.5, json_get_double(req, "temperature", 0.15)));
-            int top_k = max(1, min(20, json_get_int(req, "topK", 5)));
+            int top_k = max(1, min(20, json_get_int(req, "topK", 6)));
             int max_hops = max(1, min(4, json_get_int(req, "maxHops", 3)));
 
             auto prompt_toks = tok.encode(prompt, false, false);
+            bool id_lang = is_indonesian_query(prompt);
+            string qlow = to_lower_ascii(prompt);
+
+            unordered_set<string> q_concepts;
+            for (const string& w : DynamicHoloMemory::dg_words(prompt)) {
+                if (w.size() >= 3 && !DynamicHoloMemory::is_dg_stop(w)) {
+                    q_concepts.insert(mem.canonicalize_word(w));
+                }
+            }
 
             auto t_mem0 = chrono::high_resolution_clock::now();
-            auto hits = mem.search_semantic(prompt, tok, 3);
-            vector<DynamicHoloMemory::HopStep> hop_chain;
-            string context_str;
+            auto hits = mem.search_semantic(prompt, tok, 8);
             double top_sim = hits.empty() ? 0.0 : hits[0].similarity;
             bool epistemic_gap = (top_sim < 0.34);
+
+            // Detect Discourse Mode: Counterfactual Intervention vs Comparative vs Causal/Explanatory
+            bool is_counterfactual = (qlow.find("what if") != string::npos || qlow.find("jika ") != string::npos ||
+                                      qlow.find("andaikan") != string::npos || qlow.find("kalau ") != string::npos ||
+                                      qlow.find("misalnya ") != string::npos || qlow.find("suppose ") != string::npos);
+            bool is_comparative = (qlow.find("bandingkan") != string::npos || qlow.find("perbedaan") != string::npos ||
+                                   qlow.find("compare") != string::npos || qlow.find("difference") != string::npos ||
+                                   qlow.find(" vs ") != string::npos || qlow.find("dibanding") != string::npos);
+
+            // Active-Inference Working Memory (WM): spread over top hit + causal bridge + complementary factors
+            vector<uint32_t> wm_fids;
+            vector<string> wm_texts;
+            vector<DynamicHoloMemory::HopStep> hop_chain;
+            string context_str;
             if (!hits.empty() && !epistemic_gap) {
-                const FactRecord& top = mem.facts[hits[0].fact_id];
-                context_str = "Context: " + top.subject + " " + top.relation + " " + top.object + ".\n";
-                hop_chain = mem.trace_hops(top.subject, max_hops);
+                unordered_set<uint32_t> in_wm;
+                auto add_wm = [&](uint32_t fid) {
+                    if (wm_fids.size() >= 4 || fid >= mem.facts.size() || !mem.facts[fid].active || in_wm.count(fid)) return;
+                    in_wm.insert(fid);
+                    wm_fids.push_back(fid);
+                    wm_texts.push_back(format_fact_clause(mem.facts[fid]));
+                };
+
+                add_wm(hits[0].fact_id);
+                if (hits[0].fact_id < mem.causal_adj.size()) {
+                    for (const auto& ed : mem.causal_adj[hits[0].fact_id]) {
+                        if (ed.second >= 0.34f) add_wm(ed.first);
+                    }
+                }
+                for (size_t i = 1; i < hits.size() && wm_fids.size() < 4; ++i) {
+                    const FactRecord& cand = mem.facts[hits[i].fact_id];
+                    int ov = 0;
+                    for (const string& w : DynamicHoloMemory::dg_words(cand.subject + " " + cand.object)) {
+                        if (w.size() >= 3 && !DynamicHoloMemory::is_dg_stop(w) &&
+                            q_concepts.count(mem.canonicalize_word(w))) ov++;
+                    }
+                    if (hits[i].similarity >= max(0.28, top_sim * 0.62) || ov >= 2) {
+                        add_wm(hits[i].fact_id);
+                    }
+                }
+
+                context_str = "Context: ";
+                for (size_t i = 0; i < wm_texts.size(); ++i) {
+                    if (i) context_str += " ";
+                    context_str += wm_texts[i] + ".";
+                }
+                context_str += "\n";
+                hop_chain = mem.trace_hops(mem.facts[wm_fids[0]].subject, max_hops);
             }
+
+            // Counterfactual Pearl do()-Simulation when intervention question is asked
+            vector<DynamicHoloMemory::SimEffect> sim_effects;
+            string intervened_node;
+            double do_val = +1.0;
+            if (is_counterfactual && !wm_fids.empty()) {
+                for (const char* neg_cue : {"turun","menurun","berkurang","hilang","gagal","rusak","drop","drops","fail","removed","disabled","absent"}) {
+                    if (qlow.find(neg_cue) != string::npos) { do_val = -1.0; break; }
+                }
+                intervened_node = mem.facts[wm_fids[0]].subject;
+                // Prefer explicit content concept if mentioned cleanly inside WorldSim
+                for (const string& qc : q_concepts) {
+                    auto probe = mem.world_sim.intervene(qc, do_val, &mem, 4);
+                    if (!probe.empty()) {
+                        intervened_node = qc;
+                        sim_effects = move(probe);
+                        break;
+                    }
+                }
+                if (sim_effects.empty()) {
+                    sim_effects = mem.world_sim.intervene(intervened_node, do_val, &mem, 4);
+                }
+            }
+
+            if ((int)hits.size() > 3) hits.resize(3);
             auto t_mem1 = chrono::high_resolution_clock::now();
             double mem_us = chrono::duration<double, micro>(t_mem1 - t_mem0).count();
 
             string lm_input = context_str + "Question: " + prompt + "\nAnswer:";
             double avg_loops = 1.0;
             auto t_gen0 = chrono::high_resolution_clock::now();
-            auto gen_ids = lm.generate(lm_input, tok, max_toks, temp, top_k, rng, &avg_loops);
+            auto gen_ids = lm.generate(lm_input, tok, max_toks, temp, top_k, rng, &avg_loops,
+                                       wm_texts.empty() ? nullptr : &wm_texts);
             auto t_gen1 = chrono::high_resolution_clock::now();
             double gen_ms = chrono::duration<double, milli>(t_gen1 - t_gen0).count();
-            string lm_decoded = tok.decode(gen_ids);
+            string lm_decoded = trim_ws(tok.decode(gen_ids));
 
-            ostringstream reply;
-            if (!hits.empty() && !epistemic_gap) {
-                const FactRecord& top = mem.facts[hits[0].fact_id];
-                reply << top.subject << " " << top.relation << " " << top.object << ".";
-                if (hits[0].is_causal_bridge) {
-                    reply << " (2-Hop Causal Bridge)";
+            // Verify grounding of Holo-Delta-TRM neural output against Active Working Memory
+            bool lm_grounded = false;
+            if (!epistemic_gap && lm_decoded.size() >= 14) {
+                unordered_set<string> wm_words;
+                for (const string& wt : wm_texts) {
+                    for (const string& w : DynamicHoloMemory::dg_words(wt)) {
+                        if (w.size() >= 3 && !DynamicHoloMemory::is_dg_stop(w)) {
+                            wm_words.insert(mem.canonicalize_word(w));
+                        }
+                    }
                 }
-                if (hop_chain.size() > 1) {
-                    reply << "\n\nMulti-hop Holo chain (" << hop_chain.size() << " hops): ";
-                    for (size_t i = 0; i < hop_chain.size(); ++i) {
-                        if (i == 0) reply << hop_chain[i].from_sym;
-                        reply << " -> " << hop_chain[i].to_sym;
+                int lm_hits = 0;
+                for (const string& w : DynamicHoloMemory::dg_words(lm_decoded)) {
+                    if (wm_words.count(mem.canonicalize_word(w))) lm_hits++;
+                }
+                lm_grounded = (lm_hits >= 2);
+            }
+
+            // Dynamic Natural Discourse Synthesizer (connects WorldSim do-calculus, WM clauses, hops & neural synthesis into fluid prose)
+            ostringstream reply;
+            if (!wm_fids.empty() && !epistemic_gap) {
+                const FactRecord& f0 = mem.facts[wm_fids[0]];
+                if (is_counterfactual && !sim_effects.empty()) {
+                    if (id_lang) {
+                        reply << "Melalui simulasi kausal intervensi do(" << intervened_node << (do_val > 0 ? " = +1" : " = -1")
+                              << "), gangguan pada " << intervened_node << " merambat sepanjang graf mekanistik: ";
+                        size_t n_eff = min<size_t>(3, sim_effects.size());
+                        for (size_t i = 0; i < n_eff; ++i) {
+                            if (i > 0) reply << (i + 1 == n_eff ? ", sehingga akhirnya " : ", lalu ");
+                            reply << (sim_effects[i].val > 0 ? "mendorong kenaikan " : "menekan ")
+                                  << sim_effects[i].target << " (" << fixed << setprecision(2) << sim_effects[i].val << ")";
+                        }
+                        reply << ". Secara faktual hal ini bertumpu pada prinsip bahwa " << format_fact_clause(f0) << ".";
+                    } else {
+                        reply << "Under causal intervention simulation do(" << intervened_node << (do_val > 0 ? " = +1" : " = -1")
+                              << "), perturbing " << intervened_node << " propagates across downstream states: ";
+                        size_t n_eff = min<size_t>(3, sim_effects.size());
+                        for (size_t i = 0; i < n_eff; ++i) {
+                            if (i > 0) reply << (i + 1 == n_eff ? ", ultimately " : ", which in turn ");
+                            reply << (sim_effects[i].val > 0 ? "elevates " : "suppresses ")
+                                  << sim_effects[i].target << " (" << fixed << setprecision(2) << sim_effects[i].val << ")";
+                        }
+                        reply << ". Grounded mechanics confirm that " << format_fact_clause(f0) << ".";
+                    }
+                } else if (is_comparative && wm_fids.size() >= 2) {
+                    if (id_lang) {
+                        reply << "Secara komparatif, " << format_fact_clause(f0) << ", sedangkan pada sisi pembanding "
+                              << format_fact_clause(mem.facts[wm_fids[1]]) << ".";
+                        for (size_t i = 2; i < wm_fids.size(); ++i) {
+                            reply << " Keterkaitan tambahannya tampak pada bagaimana " << format_fact_clause(mem.facts[wm_fids[i]]) << ".";
+                        }
+                    } else {
+                        reply << "In direct comparison, " << format_fact_clause(f0) << ", whereas "
+                              << format_fact_clause(mem.facts[wm_fids[1]]) << ".";
+                        for (size_t i = 2; i < wm_fids.size(); ++i) {
+                            reply << " Furthermore, " << format_fact_clause(mem.facts[wm_fids[i]]) << ".";
+                        }
+                    }
+                } else {
+                    if (id_lang) {
+                        reply << format_fact_clause(f0) << ".";
+                        if (wm_fids.size() >= 2) {
+                            reply << " Secara mekanistik, hal ini terhubung langsung karena " << format_fact_clause(mem.facts[wm_fids[1]]);
+                            for (size_t i = 2; i < wm_fids.size(); ++i) {
+                                reply << (i + 1 == wm_fids.size() ? ", sekaligus berimplikasi bahwa " : ", serta ");
+                                reply << format_fact_clause(mem.facts[wm_fids[i]]);
+                            }
+                            reply << ".";
+                        }
+                        if (hop_chain.size() > 1) {
+                            reply << " Penelusuran asosiatif holografis merangkai transisi ";
+                            for (size_t i = 0; i < hop_chain.size(); ++i) {
+                                if (i == 0) reply << hop_chain[i].from_sym;
+                                reply << " -> " << hop_chain[i].to_sym;
+                            }
+                            reply << ".";
+                        }
+                        if (lm_grounded) {
+                            reply << " Inti bahasa Holo-Delta-TRM merumuskan kembali: " << lm_decoded;
+                        }
+                    } else {
+                        reply << format_fact_clause(f0) << ".";
+                        if (wm_fids.size() >= 2) {
+                            reply << " Mechanistically, this links directly to how " << format_fact_clause(mem.facts[wm_fids[1]]);
+                            for (size_t i = 2; i < wm_fids.size(); ++i) {
+                                reply << (i + 1 == wm_fids.size() ? ", and further entails that " : ", while ");
+                                reply << format_fact_clause(mem.facts[wm_fids[i]]);
+                            }
+                            reply << ".";
+                        }
+                        if (hop_chain.size() > 1) {
+                            reply << " Holographic associative traversal traces ";
+                            for (size_t i = 0; i < hop_chain.size(); ++i) {
+                                if (i == 0) reply << hop_chain[i].from_sym;
+                                reply << " -> " << hop_chain[i].to_sym;
+                            }
+                            reply << ".";
+                        }
+                        if (lm_grounded) {
+                            reply << " The Holo-Delta-TRM language core further synthesizes: " << lm_decoded;
+                        }
                     }
                 }
             } else {
-                reply << "Epistemic Gap detected (confidence " << fixed << setprecision(1) << (top_sim * 100.0)
-                      << "% < 34.0%). This topic is outside stored ECC-PQ-Holo memory; use SWR Sleep Consolidation or Teach Fact to acquire it without hallucination.";
+                if (id_lang) {
+                    reply << "Kesenjangan Epistemik terdeteksi (kepercayaan " << fixed << setprecision(1) << (top_sim * 100.0)
+                          << "% < 34.0%). Topik ini berada di luar memori ECC-PQ-Holo yang tersimpan sehingga sistem menolak berhalusinasi; gunakan SWR Sleep Consolidation atau Teach Fact untuk mempelajarinya.";
+                } else {
+                    reply << "Epistemic Gap detected (confidence " << fixed << setprecision(1) << (top_sim * 100.0)
+                          << "% < 34.0%). This topic is outside stored ECC-PQ-Holo memory; use SWR Sleep Consolidation or Teach Fact to acquire it without hallucination.";
+                }
             }
 
             ostringstream out;

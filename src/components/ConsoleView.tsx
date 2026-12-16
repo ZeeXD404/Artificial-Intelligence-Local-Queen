@@ -31,7 +31,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   const [prompt, setPrompt] = useState("");
   const [temperature, setTemperature] = useState(0.15);
   const [topK, setTopK] = useState(6);
-  const [maxTokens, setMaxTokens] = useState(32);
+  const [maxTokens, setMaxTokens] = useState(64);
   const [maxHops, setMaxHops] = useState(3);
   const [showControls, setShowControls] = useState(false);
 
@@ -114,7 +114,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               <input
                 type="range"
                 min={8}
-                max={48}
+                max={96}
                 step={4}
                 value={maxTokens}
                 onChange={(e) => setMaxTokens(Number(e.target.value))}
