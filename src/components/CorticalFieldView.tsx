@@ -1,0 +1,259 @@
+import type { BrainState } from "../types";
+
+interface CorticalFieldViewProps {
+  state: BrainState;
+}
+
+function activationColor(v: number): string {
+  const c = Math.max(-1, Math.min(1, v));
+  if (c >= 0) {
+    // Neutral off-white -> Calibrated Laser Cyan (#0891b2)
+    const r = Math.round(248 - c * (248 - 8));
+    const g = Math.round(250 - c * (250 - 145));
+    const b = Math.round(252 - c * (252 - 178));
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const a = -c;
+  // Neutral off-white -> Telemetry Amber (#d97706)
+  const r = Math.round(248 - a * (248 - 217));
+  const g = Math.round(250 - a * (250 - 119));
+  const b = Math.round(252 - a * (252 - 6));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+export function CorticalFieldView({ state }: CorticalFieldViewProps) {
+  const nm = state.neuromodulators;
+
+  // 6-axis Spider / Radar Chart values normalized [0, 1]
+  const axes = [
+    { label: "DA+", val: Math.max(0, Math.min(1, 0.5 + nm.da)) },
+    { label: "NE", val: Math.max(0, Math.min(1, nm.ne)) },
+    { label: "ACh", val: Math.max(0, Math.min(1, nm.ach)) },
+    { label: "5-HT", val: Math.max(0, Math.min(1, nm.serotonin)) },
+    { label: "Epistemic", val: Math.max(0, Math.min(1, nm.epistemicDrive / 1.0)) },
+    { label: "Pragmatic", val: Math.max(0, Math.min(1, nm.pragmaticDrive / 6.0)) },
+  ];
+
+  const cx = 130;
+  const cy = 115;
+  const maxR = 76;
+
+  const polyPoints = axes
+    .map((ax, i) => {
+      const ang = -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+      const r = ax.val * maxR;
+      return `${(cx + Math.cos(ang) * r).toFixed(1)},${(cy + Math.sin(ang) * r).toFixed(1)}`;
+    })
+    .join(" ");
+
+  const sensorLabels = [
+    ...Array.from({ length: 8 }, (_, r) => [
+      `R${r} Alpha`,
+      `R${r} Beta`,
+      `R${r} Shelter`,
+      `R${r} Wall`,
+    ]).flat(),
+    "Vel Fwd",
+    "Vel Lat",
+    "Energy",
+    "Hunger",
+    "Integrity",
+    "Pain",
+    "Front Alpha",
+    "Front Beta",
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Z1 Cortical Column Heatmap */}
+        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                L4 / Z1 Sparse Cortical Columns (96 Neurons)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Units 0–39 follow multimodal topography; 40–95 enforce k-WTA conjunctive competition (k=18).
+              </p>
+            </div>
+            <div className="flex items-center gap-2 font-mono text-xs text-slate-600 tabular-nums">
+              <span>-1.0</span>
+              <span className="inline-block h-2.5 w-16 rounded-sm bg-gradient-to-r from-amber-600 via-slate-100 to-cyan-600 border border-slate-200" />
+              <span>+1.0</span>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-12 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
+            {state.z1.map((val, idx) => (
+              <div
+                key={idx}
+                title={`Z1[${idx}] (${idx < 40 ? sensorLabels[idx] : "k-WTA conjunctive"}): ${val.toFixed(3)}`}
+                style={{ backgroundColor: activationColor(val) }}
+                className="flex aspect-square items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
+              >
+                {Math.abs(val) > 0.35 ? val.toFixed(1) : ""}
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-800">
+                Z2 Prefrontal Working Memory (40 Neurons)
+              </h3>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                top-down active window: {nm.topDownActiveTicks} ticks
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-10 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
+              {state.z2.map((val, idx) => (
+                <div
+                  key={idx}
+                  title={`Z2[${idx}]: ${val.toFixed(3)}`}
+                  style={{ backgroundColor: activationColor(val) }}
+                  className="flex h-7 items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
+                >
+                  {Math.abs(val) > 0.25 ? val.toFixed(1) : ""}
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Neuromodulator Spider Radar */}
+        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Neuromodulatory & Drive Calibration
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Real-time gain across Dopamine, Norepinephrine, Acetylcholine, Serotonin, and Active Inference drives.
+          </p>
+
+          <div className="mt-2 flex justify-center">
+            <svg viewBox="0 0 260 230" className="h-60 w-64">
+              {[0.25, 0.5, 0.75, 1.0].map((ring) => {
+                const pts = axes
+                  .map((_, i) => {
+                    const ang = -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+                    const r = ring * maxR;
+                    return `${(cx + Math.cos(ang) * r).toFixed(1)},${(cy + Math.sin(ang) * r).toFixed(1)}`;
+                  })
+                  .join(" ");
+                return (
+                  <polygon
+                    key={ring}
+                    points={pts}
+                    fill="none"
+                    stroke="#e2e8f0"
+                    strokeWidth={1}
+                  />
+                );
+              })}
+              {axes.map((ax, i) => {
+                const ang = -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+                const x2 = cx + Math.cos(ang) * maxR;
+                const y2 = cy + Math.sin(ang) * maxR;
+                const lx = cx + Math.cos(ang) * (maxR + 18);
+                const ly = cy + Math.sin(ang) * (maxR + 16);
+                return (
+                  <g key={ax.label}>
+                    <line x1={cx} y1={cy} x2={x2} y2={y2} stroke="#cbd5e1" strokeWidth={1} />
+                    <text
+                      x={lx}
+                      y={ly + 3}
+                      textAnchor="middle"
+                      className="fill-slate-600 font-mono text-[10px]"
+                    >
+                      {ax.label}
+                    </text>
+                  </g>
+                );
+              })}
+              <polygon
+                points={polyPoints}
+                fill="rgba(6, 182, 212, 0.18)"
+                stroke="#0891b2"
+                strokeWidth={2}
+              />
+            </svg>
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-slate-200 pt-3 font-mono text-xs tabular-nums">
+            <div className="flex justify-between">
+              <span className="text-slate-500">DA (TD Error)</span>
+              <span className="text-slate-900">{nm.da.toFixed(4)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">NE (Surprise)</span>
+              <span className="text-slate-900">{nm.ne.toFixed(4)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">ACh (Plasticity)</span>
+              <span className="text-slate-900">{nm.ach.toFixed(4)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">5-HT (Calm)</span>
+              <span className="text-slate-900">{nm.serotonin.toFixed(4)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Sensory MSE</span>
+              <span className="text-slate-900">{nm.predMse.toFixed(4)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Forward MSE</span>
+              <span className="text-slate-900">{nm.forwardMse.toFixed(4)}</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* 40-Channel Predictive Coding Comparison */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Sensory Input vs Generative Top-Down Prediction (40 Channels)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Direct sensory vector s_obs compared with generative cortical reconstruction W_1s · Z1.
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-xs text-slate-600">
+            <span>■ Observed s_obs</span>
+            <span className="text-cyan-700">■ Predicted s_hat</span>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+          {state.sensors.map((obs, idx) => {
+            const pred = state.predictedSensors[idx] ?? 0;
+            const err = Math.abs(obs - pred);
+            return (
+              <div key={idx} className="rounded border border-slate-200 bg-slate-50 p-2">
+                <div className="flex items-center justify-between font-mono text-[11px] text-slate-600 tabular-nums">
+                  <span className="truncate">{sensorLabels[idx] ?? `Ch ${idx}`}</span>
+                  <span>Δ{err.toFixed(2)}</span>
+                </div>
+                <div className="mt-1.5 space-y-1">
+                  <div className="h-1.5 w-full overflow-hidden rounded-sm bg-slate-200">
+                    <div
+                      className="h-full bg-slate-700"
+                      style={{ width: `${Math.min(100, Math.abs(obs) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-sm bg-slate-200">
+                    <div
+                      className="h-full bg-cyan-600"
+                      style={{ width: `${Math.min(100, Math.abs(pred) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -16,7 +16,7 @@ type PendingItem = {
   reject: (err: Error) => void;
 };
 
-class SplitBrainBridge {
+class LivingBrainBridge {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private ready = false;
   private starting: Promise<void> | null = null;
@@ -53,7 +53,7 @@ class SplitBrainBridge {
     for (const target of targets) {
       const res = spawnSync(
         "g++",
-        ["-O3", "-mavx2", "-mfma", "-fopenmp", "-std=c++17", ENGINE_CPP, "-o", target],
+        ["-O3", "-mavx2", "-mfma", "-fopenmp", "-pthread", "-std=c++17", ENGINE_CPP, "-o", target],
         { cwd: ROOT_DIR, encoding: "utf8" }
       );
       if (res.status === 0) {
@@ -166,7 +166,7 @@ class SplitBrainBridge {
 
       child.stderr.on("data", (chunk) => {
         const msg = chunk.toString().trim();
-        if (msg) console.error(`[splitbrain-cpp] ${msg}`);
+        if (msg) console.error(`[cortical-cpp] ${msg}`);
       });
 
       child.on("error", (err) => {
@@ -202,45 +202,49 @@ class SplitBrainBridge {
   }
 }
 
-const bridge = new SplitBrainBridge();
+const bridge = new LivingBrainBridge();
+
+const ALLOWED_WORLD_ACTIONS = new Set([
+  "spawn_food",
+  "spawn_hazard",
+  "spawn_shelter",
+  "toggle_invert_physics",
+  "set_paused",
+  "step_ticks",
+  "trigger_swr_sleep",
+  "reset_tabula_rasa",
+]);
 
 async function bootstrap() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
-  app.get("/api/stats", async (_req, res) => {
+  app.get("/api/brain/state", async (_req, res) => {
     try {
-      const data = await bridge.send({ cmd: "stats" });
+      const data = await bridge.send({ cmd: "state" });
       res.json(data);
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
     }
   });
 
-  app.post("/api/tokenize", async (req, res) => {
+  app.post("/api/brain/interact", async (req, res) => {
     try {
-      const text = typeof req.body?.text === "string" ? req.body.text : "";
-      const data = await bridge.send({ cmd: "tokenize", text });
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
-    }
-  });
+      const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 400) : "";
+      const rawReward = Number(req.body?.rewardSignal ?? 0);
+      const rewardSignal = Number.isFinite(rawReward) ? Math.max(-1, Math.min(1, rawReward)) : 0;
+      const bindWords = req.body?.bindWords !== false && req.body?.bindWords !== 0;
 
-  app.post("/api/chat", async (req, res) => {
-    try {
-      const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
-      if (!prompt) {
-        res.status(400).json({ ok: false, error: "Prompt is required" });
+      if (!text && Math.abs(rewardSignal) < 0.01) {
+        res.status(400).json({ ok: false, error: "Provide caregiver speech or a neuromodulatory reward signal." });
         return;
       }
+
       const data = await bridge.send({
-        cmd: "chat",
-        prompt,
-        maxTokens: Number(req.body?.maxTokens ?? 64),
-        temperature: Number(req.body?.temperature ?? 0.15),
-        topK: Number(req.body?.topK ?? 6),
-        maxHops: Number(req.body?.maxHops ?? 3),
+        cmd: "interact",
+        text,
+        rewardSignal,
+        bindWords,
       });
       res.json(data);
     } catch (err) {
@@ -248,64 +252,31 @@ async function bootstrap() {
     }
   });
 
-  app.post("/api/ingest", async (req, res) => {
+  app.post("/api/brain/world", async (req, res) => {
     try {
-      const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "";
-      const relation = typeof req.body?.relation === "string" ? req.body.relation.trim() : "";
-      const object = typeof req.body?.object === "string" ? req.body.object.trim() : "";
-      const adapt = req.body?.adapt === false || req.body?.adapt === 0 ? 0 : 1;
-      if (!subject || !relation || !object) {
-        res.status(400).json({ ok: false, error: "Subject, relation, and object are required" });
+      const action = typeof req.body?.action === "string" ? req.body.action : "";
+      if (!ALLOWED_WORLD_ACTIONS.has(action)) {
+        res.status(400).json({ ok: false, error: "Invalid world_action" });
         return;
       }
-      const data = await bridge.send({
-        cmd: "ingest",
-        subject,
-        relation,
-        object,
-        adapt,
-      });
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
-    }
-  });
 
-  app.delete("/api/facts/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id < 0) {
-        res.status(400).json({ ok: false, error: "Invalid fact id" });
-        return;
+      const payload: Record<string, unknown> = { cmd: "world_action", action };
+      if (action === "spawn_food" || action === "spawn_hazard" || action === "spawn_shelter") {
+        const x = Number(req.body?.x ?? 0);
+        const y = Number(req.body?.y ?? 0);
+        payload.x = Number.isFinite(x) ? Math.max(-0.95, Math.min(0.95, x)) : 0;
+        payload.y = Number.isFinite(y) ? Math.max(-0.95, Math.min(0.95, y)) : 0;
+      } else if (action === "step_ticks") {
+        const ticks = Math.round(Number(req.body?.ticks ?? 1));
+        payload.ticks = Number.isFinite(ticks) ? Math.max(1, Math.min(2000, ticks)) : 1;
+      } else if (action === "trigger_swr_sleep") {
+        const bursts = Math.round(Number(req.body?.bursts ?? 200));
+        payload.bursts = Number.isFinite(bursts) ? Math.max(10, Math.min(800, bursts)) : 200;
+      } else if (action === "set_paused") {
+        payload.paused = Boolean(req.body?.paused);
       }
-      const data = await bridge.send({ cmd: "delete", id });
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
-    }
-  });
 
-  app.post("/api/retrain", async (req, res) => {
-    try {
-      const alpha = Number(req.body?.alpha ?? 0);
-      const steps = Math.max(40, Math.min(600, Number(req.body?.steps ?? 300)));
-      const data = await bridge.send(
-        alpha > 0 ? { cmd: "retrain", alpha } : { cmd: "retrain", steps }
-      );
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
-    }
-  });
-
-  app.post("/api/consolidate", async (req, res) => {
-    try {
-      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
-      if (text.length < 12) {
-        res.status(400).json({ ok: false, error: "Provide at least one informative sentence to consolidate." });
-        return;
-      }
-      const data = await bridge.send({ cmd: "consolidate", text });
+      const data = await bridge.send(payload);
       res.json(data);
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
@@ -328,9 +299,8 @@ async function bootstrap() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`SplitBrain server listening on http://0.0.0.0:${PORT}`);
-    // Pre-warm the C++ daemon
-    bridge.send({ cmd: "stats" }).catch((err) => {
+    console.log(`SplitBrain living cortical server listening on http://0.0.0.0:${PORT}`);
+    bridge.send({ cmd: "state" }).catch((err) => {
       console.error("Warmup error:", err);
     });
   });

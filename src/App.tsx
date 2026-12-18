@@ -1,377 +1,274 @@
-import { useCallback, useEffect, useState } from "react";
-import { Cpu, Database, Menu, RefreshCw, Terminal, X } from "lucide-react";
-import { ConsoleView } from "./components/ConsoleView";
-import { CoreView } from "./components/CoreView";
-import { MemoryView } from "./components/MemoryView";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CorticalFieldView } from "./components/CorticalFieldView";
+import { LabProtocolView } from "./components/LabProtocolView";
+import { SymbolGroundingView } from "./components/SymbolGroundingView";
+import { UmweltView } from "./components/UmweltView";
 import type {
-  ChatResponse,
-  ConsolidateResponse,
-  ConversationTurn,
-  EngineStats,
-  TokenizeResponse,
+  BrainState,
+  CaregiverEvent,
+  InteractResponse,
+  SwrSleepResponse,
   WorkspaceTab,
 } from "./types";
-import { formatBytes } from "./types";
 
-const NAV_ITEMS: Array<{
-  id: WorkspaceTab;
-  label: string;
-  description: string;
-  icon: typeof Terminal;
-}> = [
-  {
-    id: "console",
-    label: "Inference Console",
-    description: "Prompt, Holo trace, HoloSSM stream",
-    icon: Terminal,
-  },
-  {
-    id: "memory",
-    label: "Holo Memory",
-    description: "Upsert, unlearn & inspect facts",
-    icon: Database,
-  },
-  {
-    id: "core",
-    label: "Core & BPE",
-    description: "Tokenizer, RAM & training",
-    icon: Cpu,
-  },
+const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
+  { id: "umwelt", label: "Live Umwelt" },
+  { id: "cortex", label: "Cortical Field" },
+  { id: "symbols", label: "Symbol Grounding" },
+  { id: "protocol", label: "Lab Protocol" },
 ];
 
 export function App() {
-  const [tab, setTab] = useState<WorkspaceTab>("console");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [stats, setStats] = useState<EngineStats | null>(null);
-  const [turns, setTurns] = useState<ConversationTurn[]>([]);
-  const [chatLoading, setChatLoading] = useState(false);
-  const [busyAction, setBusyAction] = useState(false);
+  const [tab, setTab] = useState<WorkspaceTab>("umwelt");
+  const [state, setState] = useState<BrainState | null>(null);
+  const [events, setEvents] = useState<CaregiverEvent[]>([]);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const loadStats = useCallback(async () => {
+  const fetchState = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      const res = await fetch("/api/stats");
-      const data = (await res.json()) as EngineStats & { error?: string };
+      const res = await fetch("/api/brain/state");
+      const data = (await res.json()) as BrainState;
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Failed to load engine stats");
+        throw new Error(data.error || "Failed to read cortical brain state");
       }
-      setStats(data);
+      setState(data);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reach local engine");
+    } finally {
+      inFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    void loadStats();
-  }, [loadStats]);
-
-  const handleSubmitPrompt = async (
-    prompt: string,
-    params: { temperature: number; topK: number; maxTokens: number; maxHops: number }
-  ) => {
-    setChatLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, ...params }),
-      });
-      const data = (await res.json()) as ChatResponse;
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Inference request failed");
+    void fetchState();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchState();
       }
-      const turn: ConversationTurn = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        prompt,
-        params,
-        response: data,
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-      };
-      setTurns((prev) => [turn, ...prev]);
-      void loadStats();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Inference failed");
-    } finally {
-      setChatLoading(false);
-    }
-  };
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [fetchState]);
 
-  const handleIngest = async (payload: {
-    subject: string;
-    relation: string;
-    object: string;
-    adapt: boolean;
-  }) => {
-    setBusyAction(true);
+  const handleWorldAction = async (payload: Record<string, unknown>) => {
+    setBusy(true);
     setError(null);
     try {
-      const res = await fetch("/api/ingest", {
+      const res = await fetch("/api/brain/world", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { ok: boolean; error?: string };
+      const data = (await res.json()) as BrainState | SwrSleepResponse;
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Failed to bind fact");
+        throw new Error((data as { error?: string }).error || "World action failed");
       }
-      await loadStats();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Ingest failed");
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleConsolidate = async (text: string): Promise<ConsolidateResponse> => {
-    setBusyAction(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/consolidate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-      const data = (await res.json()) as ConsolidateResponse;
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "SWR consolidation failed");
+      if ("agent" in data) {
+        setState(data);
+      } else {
+        await fetchState();
       }
-      await loadStats();
       return data;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "SWR consolidation failed";
-      setError(msg);
-      return { ok: false, error: msg };
+      setError(err instanceof Error ? err.message : "World action failed");
+      return null;
     } finally {
-      setBusyAction(false);
+      setBusy(false);
     }
   };
 
-  const handleDeleteFact = async (id: number) => {
-    setBusyAction(true);
+  const handleInteract = async (
+    text: string,
+    rewardSignal: number,
+    bindWords: boolean
+  ) => {
+    setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/facts/${id}`, { method: "DELETE" });
-      const data = (await res.json()) as { ok: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Failed to unlearn fact");
-      }
-      await loadStats();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Delete failed");
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleTokenize = async (text: string): Promise<TokenizeResponse> => {
-    const res = await fetch("/api/tokenize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-    const data = (await res.json()) as TokenizeResponse & { error?: string };
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || "Tokenization failed");
-    }
-    return data;
-  };
-
-  const handleRetrain = async (alpha: number) => {
-    setBusyAction(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/retrain", {
+      const res = await fetch("/api/brain/interact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alpha }),
+        body: JSON.stringify({ text, rewardSignal, bindWords }),
       });
-      const data = (await res.json()) as {
-        ok: boolean;
-        error?: string;
-        trainLoss?: number;
-        unseenPpl?: number;
-        trainSec?: number;
-        vocabSize?: number;
-      };
+      const data = (await res.json()) as InteractResponse;
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Retrain failed");
+        throw new Error(data.error || "Interaction failed");
       }
-      await loadStats();
-      return data;
+      setEvents((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          input: data.input,
+          rewardSignal,
+          bindWords,
+          utterance: data.utterance,
+          isGroundedLanguage: data.isGroundedLanguage,
+          knownWordHits: data.knownWordHits,
+          boundCount: data.boundCount,
+          prevAction: data.prevAction,
+          shiftedAction: data.shiftedAction,
+          ticksLived: data.ticksLived,
+        },
+        ...prev.slice(0, 39),
+      ]);
+      await fetchState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Retrain failed");
-      return { ok: false };
+      setError(err instanceof Error ? err.message : "Interaction failed");
     } finally {
-      setBusyAction(false);
+      setBusy(false);
     }
   };
-
-  const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0];
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Mobile overlay */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      {/* Sidebar */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
-      >
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-5">
-          <div>
-            <div className="text-sm font-bold tracking-tight text-slate-900">
-              SplitBrain Edge AI
-            </div>
-            <div className="text-[11px] text-slate-500">
-              HoloSSM · ECC-PQ-Holo
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 lg:hidden"
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
+        <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-8 px-4 sm:px-6">
+          {/* Zone 1: Single-line Wordmark */}
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setTab("umwelt");
+            }}
+            className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+            SplitBrain Edge AI
+          </a>
 
-        <nav className="flex flex-1 flex-col gap-1 p-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const selected = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTab(item.id);
-                  setSidebarOpen(false);
-                }}
-                className={`flex items-start gap-3 rounded-md px-3 py-2.5 text-left transition-colors ${
-                  selected
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-700 hover:bg-slate-100"
-                }`}
-              >
-                <Icon
-                  className={`mt-0.5 h-4 w-4 shrink-0 ${
-                    selected ? "text-teal-300" : "text-slate-400"
+          {/* Zone 2: 4 Clean Single-Line Nav Links */}
+          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium text-slate-600">
+            {NAV_TABS.map((item) => {
+              const selected = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
+                    selected
+                      ? "border-cyan-600 text-slate-900"
+                      : "border-transparent hover:text-slate-900"
                   }`}
-                />
-                <div>
-                  <div className="text-xs font-semibold">{item.label}</div>
-                  <div
-                    className={`text-[11px] ${
-                      selected ? "text-slate-300" : "text-slate-500"
-                    }`}
-                  >
-                    {item.description}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </nav>
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="border-t border-slate-200 p-4 text-xs text-slate-600">
-          <div className="font-medium text-slate-900">Local C++ Runtime</div>
-          <div className="mt-1.5 space-y-1 font-mono text-[11px]">
-            <div className="flex justify-between">
-              <span className="text-slate-500">HoloSSM Core</span>
-              <span className="text-slate-900">
-                {stats ? formatBytes(stats.totalModelBytes) : "—"}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Holo Banks</span>
-              <span className="text-slate-900">
-                {stats ? formatBytes(stats.holoRamBytes) : "—"}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">BPE Vocab</span>
-              <span className="text-slate-900">
-                {stats ? `${stats.vocabSize} tokens` : "—"}
-              </span>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6">
-          <div className="flex items-center gap-3">
+          {/* Zone 3: Single Primary Action */}
+          <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
+              disabled={busy}
+              onClick={() => void handleWorldAction({ action: "trigger_swr_sleep", bursts: 200 })}
+              className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white whitespace-nowrap shrink-0 hover:bg-slate-800 disabled:opacity-50"
             >
-              <Menu className="h-4 w-4" />
+              SWR Sleep Burst
             </button>
-            <h1 className="text-sm font-semibold text-slate-900">
-              {activeNav.label}
-            </h1>
-            {stats && (
-              <span className="hidden font-mono text-xs text-slate-500 sm:inline">
-                {stats.activeFacts} facts · {stats.loopCount} timescales ·{" "}
-                {stats.saturationPct.toFixed(2)}% peak bank
-              </span>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
+        {/* Precision Telemetry Ribbon */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-slate-200 pb-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {state ? (
+              <>
+                <span
+                  className={`font-medium ${
+                    state.paused ? "text-amber-700" : "text-emerald-700"
+                  }`}
+                >
+                  {state.paused ? "■ Paused" : "● Live 25 Hz"}
+                </span>
+                {state.agent.invertedPhysics && (
+                  <span className="font-medium text-amber-700">
+                    ▲ Physics Inverted
+                  </span>
+                )}
+                <span className="text-slate-400" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-mono tabular-nums text-slate-700">
+                  t={state.ticksLived} ticks
+                </span>
+                <span className="text-slate-400" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-mono tabular-nums text-slate-700">
+                  SWR {state.swrReplaysTotal}
+                </span>
+                <span className="text-slate-400" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-mono tabular-nums text-slate-700">
+                  Hippocampus {state.hippocampusCount} ep
+                </span>
+              </>
+            ) : (
+              <span className="text-slate-500">Connecting to cortical daemon...</span>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadStats()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Sync Engine
-          </button>
-        </header>
+          {state && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-700">
+              <span>E {(state.agent.energy * 100).toFixed(1)}%</span>
+              <span>H {(state.agent.integrity * 100).toFixed(1)}%</span>
+              <span>MSE {state.neuromodulators.predMse.toFixed(4)}</span>
+              <span>DA {state.neuromodulators.da.toFixed(2)}</span>
+              <span>NE {state.neuromodulators.ne.toFixed(2)}</span>
+              <span>ACh {state.neuromodulators.ach.toFixed(2)}</span>
+            </div>
+          )}
+        </div>
 
-        <main className="flex-1 p-4 sm:p-6">
-          {tab === "console" && (
-            <ConsoleView
-              turns={turns}
-              loading={chatLoading}
-              error={error}
-              onSubmitPrompt={handleSubmitPrompt}
-              onClearTurns={() => setTurns([])}
-            />
-          )}
-          {tab === "memory" && (
-            <MemoryView
-              stats={stats}
-              busy={busyAction}
-              onIngest={handleIngest}
-              onConsolidate={handleConsolidate}
-              onDelete={handleDeleteFact}
-            />
-          )}
-          {tab === "core" && (
-            <CoreView
-              stats={stats}
-              busy={busyAction}
-              onTokenize={handleTokenize}
-              onRetrain={handleRetrain}
-            />
-          )}
-        </main>
-      </div>
+        {error && (
+          <div className="mb-5 rounded-md border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
+            ✖ {error}
+          </div>
+        )}
+
+        {!state ? (
+          <div className="flex h-72 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm text-slate-500">
+            Initializing continuous 25 Hz cortical daemon...
+          </div>
+        ) : (
+          <>
+            {tab === "umwelt" && (
+              <UmweltView
+                state={state}
+                busy={busy}
+                events={events}
+                onWorldAction={handleWorldAction}
+                onInteract={handleInteract}
+              />
+            )}
+            {tab === "cortex" && <CorticalFieldView state={state} />}
+            {tab === "symbols" && (
+              <SymbolGroundingView
+                state={state}
+                busy={busy}
+                events={events}
+                onInteract={handleInteract}
+              />
+            )}
+            {tab === "protocol" && (
+              <LabProtocolView
+                state={state}
+                busy={busy}
+                onWorldAction={handleWorldAction}
+                onInteract={handleInteract}
+              />
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
 }
