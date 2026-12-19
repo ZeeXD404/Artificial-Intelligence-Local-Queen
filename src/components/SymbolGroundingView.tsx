@@ -30,6 +30,7 @@ export function SymbolGroundingView({
 
   const causalLinks = state.causalLinks ?? [];
   const recalledCausal = state.recalledCausal ?? [];
+  const wmSlots = state.workingMemory ?? [];
 
   return (
     <div className="space-y-6">
@@ -72,6 +73,7 @@ export function SymbolGroundingView({
                     const ratio = isOp ? sym.modStrength ?? 1 : sym.specificity / maxSpec;
                     const active = state.learnedSymbols.length < 3 || ratio >= 0.42;
                     const val = sym.valence ?? 0;
+                    const role = sym.emergentRole ?? (isOp ? "OP" : active ? "OBJ" : "BND");
                     return (
                       <tr key={sym.text} className="text-slate-700">
                         <td className="py-2 pr-3 font-semibold text-slate-900">{sym.text}</td>
@@ -103,14 +105,16 @@ export function SymbolGroundingView({
                         <td className="py-2 text-right">
                           <span
                             className={
-                              isOp
+                              role === "OP"
                                 ? "font-semibold text-amber-700"
-                                : active
+                                : role === "LOC"
+                                ? "font-semibold text-indigo-700"
+                                : role === "OBJ"
                                 ? "text-cyan-700"
                                 : "text-slate-400"
                             }
                           >
-                            {isOp ? "Operator" : active ? "Referent" : "Filtered"}
+                            {role}
                           </span>
                         </td>
                       </tr>
@@ -141,7 +145,7 @@ export function SymbolGroundingView({
                 type="text"
                 value={probeText}
                 onChange={(e) => setProbeText(e.target.value)}
-                placeholder="Probe (e.g. bukan makanan, makanan kiri)"
+                placeholder="Probe (e.g. makanan kiri bahaya kanan, bukan bahaya kiri tapi makanan kanan)"
                 className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-cyan-600 focus:outline-none"
               />
               <button
@@ -174,6 +178,33 @@ export function SymbolGroundingView({
                 </span>
               </div>
             </div>
+
+            {wmSlots.length > 0 && (
+              <div className="mt-5">
+                <h3 className="text-xs font-semibold text-slate-800">
+                  7-Slot Theta-Gamma PBWM Working Memory (FHRR Bound Clauses)
+                </h3>
+                <div className="mt-2 divide-y divide-slate-100 rounded border border-slate-200 font-mono text-xs tabular-nums">
+                  {wmSlots.map((slot) => (
+                    <div
+                      key={slot.slot}
+                      className={`flex items-center justify-between px-3 py-1.5 ${
+                        slot.locked ? "bg-cyan-50/60" : "bg-white"
+                      }`}
+                    >
+                      <span className="truncate pr-2 text-slate-800">
+                        γ[{slot.slot}] {slot.summary || "empty"}
+                      </span>
+                      <span className="shrink-0 text-slate-500">
+                        {slot.salience > 0.01
+                          ? `sal ${slot.salience.toFixed(2)} · val ${slot.valence >= 0 ? "+" : ""}${slot.valence.toFixed(2)}${slot.locked ? " · LOCK" : ""}`
+                          : "open"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="mt-5">
               <h3 className="text-xs font-semibold text-slate-800">

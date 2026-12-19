@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, Send, Shuffle, SkipForward } from "lucide-react";
+import { Eye, EyeOff, Pause, Play, RotateCcw, Send, Shuffle, SkipForward } from "lucide-react";
 import type { BrainState, CaregiverEvent, SpawnKind, TraceSample } from "../types";
 
 interface UmweltViewProps {
@@ -106,7 +106,7 @@ export function UmweltView({
     const { agent, entities, sensors, imaginedPath } = state;
     const ap = toPx(agent.x, agent.y);
 
-    // 8 Sensory Ray Cones
+    // 8 Sensory Ray Cones (dimmed when visual modality is occluded)
     const raySpan = Math.PI / 8;
     const maxRayPx = (1.45 / 2.0) * size * 0.52;
     for (let r = 0; r < 8; r++) {
@@ -117,18 +117,20 @@ export function UmweltView({
       const wp = sensors[r * 4 + 3] ?? 0;
       const intensity = Math.max(ba, bb, bg, wp * 0.5);
 
-      let stroke = "rgba(148, 163, 184, 0.25)";
-      let fill = "rgba(148, 163, 184, 0.04)";
+      let stroke = agent.visionOccluded ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.25)";
+      let fill = agent.visionOccluded ? "rgba(15, 23, 42, 0.02)" : "rgba(148, 163, 184, 0.04)";
       const isAlphaFood = !agent.invertedPhysics;
-      if (ba >= bb && ba >= bg && ba > 0.08) {
-        stroke = isAlphaFood ? "rgba(8, 145, 178, 0.45)" : "rgba(225, 29, 72, 0.45)";
-        fill = isAlphaFood ? "rgba(8, 145, 178, 0.12)" : "rgba(225, 29, 72, 0.12)";
-      } else if (bb >= ba && bb >= bg && bb > 0.08) {
-        stroke = isAlphaFood ? "rgba(225, 29, 72, 0.45)" : "rgba(8, 145, 178, 0.45)";
-        fill = isAlphaFood ? "rgba(225, 29, 72, 0.12)" : "rgba(8, 145, 178, 0.12)";
-      } else if (bg > 0.08) {
-        stroke = "rgba(37, 99, 235, 0.4)";
-        fill = "rgba(37, 99, 235, 0.10)";
+      if (!agent.visionOccluded) {
+        if (ba >= bb && ba >= bg && ba > 0.08) {
+          stroke = isAlphaFood ? "rgba(8, 145, 178, 0.45)" : "rgba(225, 29, 72, 0.45)";
+          fill = isAlphaFood ? "rgba(8, 145, 178, 0.12)" : "rgba(225, 29, 72, 0.12)";
+        } else if (bb >= ba && bb >= bg && bb > 0.08) {
+          stroke = isAlphaFood ? "rgba(225, 29, 72, 0.45)" : "rgba(8, 145, 178, 0.45)";
+          fill = isAlphaFood ? "rgba(225, 29, 72, 0.12)" : "rgba(8, 145, 178, 0.12)";
+        } else if (bg > 0.08) {
+          stroke = "rgba(37, 99, 235, 0.4)";
+          fill = "rgba(37, 99, 235, 0.10)";
+        }
       }
 
       const len = maxRayPx * (0.45 + 0.55 * Math.min(1, intensity));
@@ -376,8 +378,28 @@ export function UmweltView({
               <button
                 type="button"
                 disabled={busy}
+                onClick={() => void onWorldAction({ action: "toggle_vision_occluded" })}
+                className={`col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
+                  state.agent.visionOccluded
+                    ? "border-slate-800 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {state.agent.visionOccluded ? (
+                  <Eye className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" />
+                )}
+                {state.agent.visionOccluded
+                  ? "Restore Vision Rays (Blind Mode Active)"
+                  : "Occlude Vision (Test Olfaction + Acoustic)"}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
                 onClick={() => void onWorldAction({ action: "reset_tabula_rasa" })}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-rose-700 whitespace-nowrap hover:bg-rose-50 disabled:opacity-50"
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-rose-700 whitespace-nowrap hover:bg-rose-50 disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset Newborn
@@ -546,6 +568,14 @@ export function UmweltView({
             {cursorCoords && (
               <div className="pointer-events-none absolute top-3 right-3 rounded border border-slate-200 bg-white/95 px-2.5 py-1 font-mono text-xs tabular-nums text-slate-700">
                 probe ({cursorCoords.x.toFixed(2)}, {cursorCoords.y.toFixed(2)})
+              </div>
+            )}
+            {state.multimodal && (
+              <div className="pointer-events-none absolute bottom-3 left-3 rounded border border-slate-200 bg-white/95 px-2.5 py-1 font-mono text-[11px] tabular-nums text-slate-700">
+                {state.agent.visionOccluded ? "VISION OCCLUDED · " : ""}
+                vis {state.multimodal.visionEnergy.toFixed(2)} · olf{" "}
+                {state.multimodal.olfactionEnergy.toFixed(2)} · acu{" "}
+                {state.multimodal.acousticEnergy.toFixed(2)}
               </div>
             )}
           </div>

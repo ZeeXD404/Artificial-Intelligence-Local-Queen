@@ -42,8 +42,8 @@ export function LabProtocolView({
     const ay = state.agent.y;
     const th = state.agent.theta;
     const pt = (angOff: number, dist: number) => ({
-      x: Math.max(-0.95, Math.min(0.95, ax + Math.cos(th + angOff) * dist)),
-      y: Math.max(-0.95, Math.min(0.95, ay + Math.sin(th + angOff) * dist)),
+      x: Math.max(-0.9, Math.min(0.9, ax + Math.cos(th + angOff) * dist)),
+      y: Math.max(-0.9, Math.min(0.9, ay + Math.sin(th + angOff) * dist)),
     });
     const fPt = pt(0, 0.24);
     const lPt = pt(Math.PI / 2, 0.28);
@@ -54,6 +54,7 @@ export function LabProtocolView({
       { kind: "spawn_food", x: lPt.x, y: lPt.y, phrase: "ini makanan sebelah kiri", reward: 0.75 },
       { kind: "spawn_food", x: rPt.x, y: rPt.y, phrase: "ini makanan sebelah kanan", reward: 0.75 },
       { kind: "spawn_hazard", x: fPt.x, y: fPt.y, phrase: "awas bukan makanan tapi bahaya", reward: -0.78 },
+      { kind: "spawn_shelter", x: ax, y: ay, phrase: "bukan bahaya tapi aman", reward: 0.45 },
       { kind: "spawn_shelter", x: ax, y: ay, phrase: "sekarang kamu aman", reward: 0.45 },
     ] as const;
 
@@ -69,7 +70,7 @@ export function LabProtocolView({
     }
     setRunningBatch(null);
     setLastReport(
-      "Completed 25 noisy cross-situational caregiver exchanges across directional food, shelter, and negation contrast contexts. Open Symbol Grounding to inspect operators, valence, and steering probes."
+      "Completed 30 noisy cross-situational caregiver exchanges across directional food, shelter, boundary, and negation contrast contexts. Open Symbol Grounding to inspect emergent roles (OP/LOC/OBJ/BND), PBWM working memory slots, and compositional steering probes."
     );
   };
 

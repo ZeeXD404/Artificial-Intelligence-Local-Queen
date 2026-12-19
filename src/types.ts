@@ -1,4 +1,4 @@
-export type WorkspaceTab = "umwelt" | "cortex" | "symbols" | "protocol";
+export type WorkspaceTab = "umwelt" | "cortex" | "symbols" | "reasoning" | "protocol";
 
 export type SpawnKind = "spawn_food" | "spawn_hazard" | "spawn_shelter";
 
@@ -21,6 +21,13 @@ export interface Neuromodulators {
   topDownActiveTicks: number;
 }
 
+export interface BioCircuitsStatus {
+  cbMse: number;
+  trnMean: number;
+  trnMax: number;
+  amygdalaThreat: number;
+}
+
 export interface AgentTelemetry {
   x: number;
   y: number;
@@ -30,12 +37,29 @@ export interface AgentTelemetry {
   energy: number;
   integrity: number;
   invertedPhysics: boolean;
+  visionOccluded?: boolean;
   goodEaten: number;
   badHit: number;
   wallHits: number;
   shelterTicks: number;
   chosenAction: number;
   chosenActionCode: string;
+}
+
+export interface MultimodalStatus {
+  visionEnergy: number;
+  olfactionEnergy: number;
+  acousticEnergy: number;
+  visionOccluded: boolean;
+}
+
+export interface WorkingMemorySlot {
+  slot: number;
+  summary: string;
+  salience: number;
+  valence: number;
+  locked: boolean;
+  age: number;
 }
 
 export interface ActionEfeEval {
@@ -66,6 +90,7 @@ export interface LearnedSymbol {
   valence?: number;
   modStrength?: number;
   isModifier?: boolean;
+  emergentRole?: "OP" | "LOC" | "OBJ" | "BND";
 }
 
 export interface CognitiveMapState {
@@ -103,12 +128,15 @@ export interface BrainState {
   isGroundedLanguage: boolean;
   emittedTokens: EmittedToken[];
   neuromodulators: Neuromodulators;
+  bioCircuits?: BioCircuitsStatus;
+  multimodal?: MultimodalStatus;
   agent: AgentTelemetry;
   cognitiveMap?: CognitiveMapState;
   sensors: number[];
   predictedSensors: number[];
   z1: number[];
   z2: number[];
+  workingMemory?: WorkingMemorySlot[];
   actionEfe: ActionEfeEval[];
   imaginedPath: TrajectoryPoint[];
   entities: WorldEntityState[];
@@ -116,6 +144,133 @@ export interface BrainState {
   causalLinks?: CausalLink[];
   recalledCausal?: string[];
   trace: TraceSample[];
+  architecture?: ArchitectureTelemetry;
+  memory?: MemoryTelemetry;
+  planner?: PlannerTelemetry;
+  reasoning?: ReasoningState;
+}
+
+export interface ArchitectureTelemetry {
+  version: string;
+  z1Dim: number;
+  z2Dim: number;
+  hDim: number;
+  dendriteBranches?: number;
+  activeBranch?: number;
+  granDim: number;
+  vsaDim: number;
+  hippoCap: number;
+  maxSyms: number;
+  epropTimescales: number;
+  alifEnabled?: boolean;
+  corticalNeurons?: number;
+  microcortexNeurons?: number;
+  totalNeurons?: number;
+  totalSynapses?: number;
+  stateBytes: number;
+  budgetBytes: number;
+}
+
+export interface MemoryTelemetry {
+  sdmSlots: number;
+  sdmDim: number;
+  sdmBytes: number;
+  activeSlots: number;
+  totalWrites: number;
+  totalOverwrites: number;
+  totalQueries: number;
+  lastWriteUs: number;
+  microcortexBytes?: number;
+  microcortexStored?: number;
+  microcortexCap?: number;
+  microcortexWrites?: number;
+}
+
+export interface PlannerTelemetry {
+  depth: number;
+  beamWidth: number;
+  prunedBranches: number;
+}
+
+export interface RuleEntry {
+  ante: string;
+  cons: string;
+  negated: boolean;
+  conf: number;
+}
+
+export interface FactEntry {
+  fact: string;
+  truth: boolean;
+}
+
+export interface ProofResult {
+  entailed: boolean;
+  contradicted: boolean;
+  depth: number;
+  backtracks: number;
+  confidence: number;
+  resolvedStart: string;
+  resolvedGoal: string;
+  goalNegated: boolean;
+  note: string;
+  path: string[];
+}
+
+export interface ReasoningState {
+  ruleCount: number;
+  factCount: number;
+  anaphoraRef: string;
+  rules: RuleEntry[];
+  facts: FactEntry[];
+  lastProof: ProofResult;
+}
+
+export interface SdmTestResponse {
+  ok: boolean;
+  op: string;
+  items: number;
+  recallPct: number;
+  overwritePct: number;
+  avgWriteUs: number;
+  activeSlots: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface MicrocortexTestResponse {
+  ok: boolean;
+  op: string;
+  totalNeurons: number;
+  totalSynapses: number;
+  stored: number;
+  cleanPct: number;
+  noisyPct: number;
+  avgWriteUs: number;
+  avgQueryUs: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface ReasonOpResponse {
+  ok: boolean;
+  op?: string;
+  error?: string;
+  entailed?: boolean;
+  contradicted?: boolean;
+  depth?: number;
+  backtracks?: number;
+  confidence?: number;
+  resolvedStart?: string;
+  resolvedGoal?: string;
+  goalNegated?: boolean;
+  note?: string;
+  path?: string[];
+  ruleCount?: number;
+  factCount?: number;
+  anaphoraRef?: string;
+  sdmWrites?: number;
+  sdmOverwrites?: number;
 }
 
 export interface InteractResponse {

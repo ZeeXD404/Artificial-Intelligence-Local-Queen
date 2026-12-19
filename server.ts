@@ -209,6 +209,7 @@ const ALLOWED_WORLD_ACTIONS = new Set([
   "spawn_hazard",
   "spawn_shelter",
   "toggle_invert_physics",
+  "toggle_vision_occluded",
   "set_paused",
   "step_ticks",
   "trigger_swr_sleep",
@@ -281,6 +282,91 @@ async function bootstrap() {
 
       const data = await bridge.send(payload);
       res.json(data);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
+    }
+  });
+
+  app.post("/api/brain/reason", async (req, res) => {
+    try {
+      const op = typeof req.body?.op === "string" ? req.body.op : "";
+      if (op === "teach_rule") {
+        const ante = typeof req.body?.ante === "string" ? req.body.ante.trim().slice(0, 80) : "";
+        const cons = typeof req.body?.cons === "string" ? req.body.cons.trim().slice(0, 80) : "";
+        if (!ante || !cons) {
+          res.status(400).json({ ok: false, error: "Isi anteseden dan konsekuen aturan." });
+          return;
+        }
+        const rawConf = Number(req.body?.conf ?? 0.9);
+        const conf = Number.isFinite(rawConf) ? Math.max(0.05, Math.min(1, rawConf)) : 0.9;
+        const data = await bridge.send({
+          cmd: "reason_op",
+          op,
+          ante,
+          cons,
+          negated: req.body?.negated === true,
+          conf,
+        });
+        res.json(data);
+        return;
+      }
+      if (op === "assert_fact") {
+        const fact = typeof req.body?.fact === "string" ? req.body.fact.trim().slice(0, 80) : "";
+        if (!fact) {
+          res.status(400).json({ ok: false, error: "Isi nama fakta." });
+          return;
+        }
+        const data = await bridge.send({
+          cmd: "reason_op",
+          op,
+          fact,
+          truth: req.body?.truth !== false,
+        });
+        res.json(data);
+        return;
+      }
+      if (op === "query") {
+        const start = typeof req.body?.start === "string" ? req.body.start.trim().slice(0, 80) : "";
+        const goal = typeof req.body?.goal === "string" ? req.body.goal.trim().slice(0, 80) : "";
+        if (!start || !goal) {
+          res.status(400).json({ ok: false, error: "Isi start dan goal untuk kueri." });
+          return;
+        }
+        const rawDepth = Math.round(Number(req.body?.maxDepth ?? 8));
+        const maxDepth = Number.isFinite(rawDepth) ? Math.max(1, Math.min(16, rawDepth)) : 8;
+        const data = await bridge.send({
+          cmd: "reason_op",
+          op,
+          start,
+          goal,
+          goalNeg: req.body?.goalNeg === true,
+          maxDepth,
+        });
+        res.json(data);
+        return;
+      }
+      if (op === "sdm_test") {
+        const rawItems = Math.round(Number(req.body?.items ?? 256));
+        const items = Number.isFinite(rawItems) ? Math.max(16, Math.min(2048, rawItems)) : 256;
+        const data = await bridge.send({ cmd: "reason_op", op, items });
+        res.json(data);
+        return;
+      }
+      if (op === "microcortex_test") {
+        const rawItems = Math.round(Number(req.body?.items ?? 10000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(30000, rawItems)) : 10000;
+        const rawProbes = Math.round(Number(req.body?.probes ?? 16));
+        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(16, rawProbes)) : 16;
+        const data = await bridge.send({ cmd: "reason_op", op, items, probes });
+        res.json(data);
+        return;
+      }
+      if (op === "clear_knowledge") {
+        const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      res.status(400).json({ ok: false, error: "Invalid reason op" });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Engine error" });
     }

@@ -61,7 +61,34 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
     "Pain",
     "Front Alpha",
     "Front Beta",
+    "Olf L Alpha",
+    "Olf R Alpha",
+    "Olf L Beta",
+    "Olf R Beta",
+    "Olf Alpha",
+    "Olf Beta",
+    "Olf Shelter",
+    "Olf Total",
+    "Acu L Beta",
+    "Acu R Beta",
+    "Acu Fwd Beta",
+    "Acu Alpha",
+    "Acu Shelter",
+    "Whisker Fwd",
+    "Whisker Left",
+    "Whisker Back",
+    "Whisker Right",
+    "Loom Alpha",
+    "Loom Beta",
+    "Speed",
+    "Olf Grad A",
+    "Olf Grad B",
+    "Cons Alpha",
+    "Cons Beta",
   ];
+
+  const sensorCount = state.sensors.length;
+  const z1Count = state.z1.length;
 
   return (
     <div className="space-y-6">
@@ -71,10 +98,10 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                L4 / Z1 Sparse Cortical Columns (96 Neurons)
+                L4 / Z1 Sparse Cortical Columns ({z1Count} Neurons)
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Units 0–39 follow multimodal topography; 40–95 enforce k-WTA conjunctive competition (k=18).
+                Units 0–{sensorCount - 1} mirror multimodal topography; {sensorCount}–{z1Count - 1} enforce ALIF adaptive k-WTA competition fed by Active-Dendrite DrDAM (H={state.architecture?.hDim ?? 1536}, B={state.architecture?.dendriteBranches ?? 4}).
               </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-xs text-slate-600 tabular-nums">
@@ -84,15 +111,15 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-12 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
+          <div className="mt-4 grid grid-cols-16 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
             {state.z1.map((val, idx) => (
               <div
                 key={idx}
-                title={`Z1[${idx}] (${idx < 40 ? sensorLabels[idx] : "k-WTA conjunctive"}): ${val.toFixed(3)}`}
+                title={`Z1[${idx}] (${idx < sensorCount ? sensorLabels[idx] ?? `Ch ${idx}` : "k-WTA conjunctive"}): ${val.toFixed(3)}`}
                 style={{ backgroundColor: activationColor(val) }}
-                className="flex aspect-square items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
+                className="flex aspect-square items-center justify-center font-mono text-[8px] text-slate-900/80 tabular-nums"
               >
-                {Math.abs(val) > 0.35 ? val.toFixed(1) : ""}
+                {Math.abs(val) > 0.45 ? val.toFixed(1) : ""}
               </div>
             ))}
           </div>
@@ -100,7 +127,7 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
           <div className="mt-5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-800">
-                Z2 Prefrontal Working Memory (40 Neurons)
+                Z2 Prefrontal Working Memory ({state.z2.length} Neurons)
               </h3>
               <span className="font-mono text-xs text-slate-500 tabular-nums">
                 top-down active window: {nm.topDownActiveTicks} ticks
@@ -205,6 +232,72 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
               <span className="text-slate-900">{nm.forwardMse.toFixed(4)}</span>
             </div>
           </div>
+
+          {state.multimodal && (
+            <div className="mt-4 border-t border-slate-200 pt-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800">
+                  Thousand-Brains Column Consensus
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {state.multimodal.visionOccluded ? "Vision Occluded" : "All 3 Active"}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">Vision (32d)</div>
+                  <div className="mt-0.5 font-semibold text-slate-900">
+                    {state.multimodal.visionEnergy.toFixed(3)}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">Olfaction (8d)</div>
+                  <div className="mt-0.5 font-semibold text-cyan-700">
+                    {state.multimodal.olfactionEnergy.toFixed(3)}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">Acu+Tact (24d)</div>
+                  <div className="mt-0.5 font-semibold text-amber-700">
+                    {state.multimodal.acousticEnergy.toFixed(3)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {state.bioCircuits && (
+            <div className="mt-4 border-t border-slate-200 pt-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800">
+                  Subcortical Circuits (Cerebellum · TRN · Amygdala)
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  Ch 32–63 Threat Guard
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">Cerebellar MSE</div>
+                  <div className="mt-0.5 font-semibold text-slate-900">
+                    {state.bioCircuits.cbMse.toFixed(4)}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">TRN Gate Mean/Max</div>
+                  <div className="mt-0.5 font-semibold text-cyan-700">
+                    {state.bioCircuits.trnMean.toFixed(2)} / {state.bioCircuits.trnMax.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="text-[10px] text-slate-500">Amygdala Threat</div>
+                  <div className="mt-0.5 font-semibold text-amber-700">
+                    {state.bioCircuits.amygdalaThreat.toFixed(3)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       </div>
 
@@ -278,15 +371,15 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
         </section>
       )}
 
-      {/* 40-Channel Predictive Coding Comparison */}
+      {/* 64-Channel Predictive Coding Comparison */}
       <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Sensory Input vs Generative Top-Down Prediction (40 Channels)
+              Sensory Input vs Generative Top-Down Prediction ({sensorCount} Channels)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Direct sensory vector s_obs compared with generative cortical reconstruction W_1s · Z1.
+              Direct 64-dim multimodal sensory vector s_obs compared with precision-weighted column reconstructions (W_vis, W_olf, W_acu · Z1).
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs text-slate-600">

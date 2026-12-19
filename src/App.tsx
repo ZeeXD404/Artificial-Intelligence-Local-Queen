@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CorticalFieldView } from "./components/CorticalFieldView";
 import { LabProtocolView } from "./components/LabProtocolView";
+import { ReasoningLabView } from "./components/ReasoningLabView";
 import { SymbolGroundingView } from "./components/SymbolGroundingView";
 import { UmweltView } from "./components/UmweltView";
 import type {
@@ -15,6 +16,7 @@ const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: "umwelt", label: "Live Umwelt" },
   { id: "cortex", label: "Cortical Field" },
   { id: "symbols", label: "Symbol Grounding" },
+  { id: "reasoning", label: "Reasoning & Memory" },
   { id: "protocol", label: "Lab Protocol" },
 ];
 
@@ -192,6 +194,11 @@ export function App() {
                     ▲ Physics Inverted
                   </span>
                 )}
+                {state.agent.visionOccluded && (
+                  <span className="font-medium text-slate-700">
+                    ● Vision Occluded
+                  </span>
+                )}
                 <span className="text-slate-400" aria-hidden="true">
                   ·
                 </span>
@@ -257,6 +264,9 @@ export function App() {
                 events={events}
                 onInteract={handleInteract}
               />
+            )}
+            {tab === "reasoning" && (
+              <ReasoningLabView state={state} onRefresh={fetchState} />
             )}
             {tab === "protocol" && (
               <LabProtocolView

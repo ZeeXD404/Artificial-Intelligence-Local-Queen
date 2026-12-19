@@ -1,0 +1,116 @@
+# SplitBrain Edge AI — Local On-Device Non-Transformer Cortical Brain
+
+Catatan riset, audit sistem, keputusan arsitektur, hasil eksperimen laboratorium, dan log perubahan berkelanjutan untuk target utama: **AI non-Transformer buatan sendiri yang hidup 100% lokal di perangkat hemat daya (HP/edge)**.
+
+---
+
+## 1. Tujuan Utama & Koreksi Arah (`LIVEBR06`)
+
+- **Target Inti**: Sistem AI **non-Transformer**, dibangun dari prinsip biologis/matematika/informatika, berjalan **100% lokal / offline di HP** dengan konsumsi CPU, RAM, dan baterai kecil.
+- **Keputusan Pivot (`2026-12-19`)**: Seluruh modul dan eksperimen **"hidup di internet" / HTTP Wikipedia / tab `Internet Life` telah dibuang total** agar riset kembali fokus penuh ke kecerdasan lokal on-device.
+- **Status Realistis Saat Ini**: `LIVEBR06` adalah inti kortikal biologis yang sangat ringan (`251 KB` binary, `~0.85 ms/tick`), membuktikan prinsip *predictive coding*, *sparse coding*, *active inference*, *neuromodulation*, *working memory*, dan *structural plasticity*. Namun secara jujur, ia **masih jauh di bawah kemampuan bahasa, penalaran multi-langkah, dan pengetahuan umum model frontier**.
+
+---
+
+## 2. Arsitektur Aktif Saat Ini (`LIVEBR06` — 100% Lokal)
+
+- **`engine/splitbrain.cpp` (`LIVEBR06`, binary `251 KB`, zero outbound network)**:
+  - **64-Kanal Multimodal (`PhysicsWorld`)**: Vision 8-ray (dengan uji *vision occlusion*), proprioception & interoception (`energy`, `hunger`, `integrity`, `pain`), olfaction chemical plumes, acoustic vibrations, tactile whiskers, looming, dan bilateral gradients.
+  - **Thousand-Brains 3-Column Predictive Coding**: `W_vis`, `W_olf`, `W_acu` menuju `192` neuron `L4/Z1` (*k-WTA* `k=22`).
+  - **Sirkuit Subkortikal (`bioCircuits`)**:
+    - **Cerebellar Granule-Purkinje Forward Predictor** (`GRAN_DIM=128, GRAN_K=12`): memprediksi konsekuensi gerak diri sendiri (*efference-copy reafference cancellation*).
+    - **Thalamic Reticular Nucleus (TRN)**: gerbang inhibisi atensi per-kanal (`trn_gate[64]`).
+    - **Amygdala Fast Circuit**: jalur cepat ancaman (`W_amyg[64]`), dibatasi ke kanal body-invariant `32..63` agar aman saat visual tertutup.
+  - **Krotov-DrDAM Random-Feature World Model** (`H_DIM=384, H_K=14, RF_IN=8`): simulasi *Active Inference Expected Free Energy* (`G(π)`).
+  - **Memori Kerja & Pengikat Simbol**:
+    - **Unitary Complex FHRR (`VSA_D=128`) + Ramsauer Hopfield Clean-Up**.
+    - **7-Slot Lisman-Jensen Theta-Gamma PBWM Working Memory**.
+    - **Zero-Wordlist Cross-Situational Symbol Acquisition** dengan deteksi negasi berbasis konflik valensi (`MAX_SYMS=2048`).
+    - **Sparse Adjacency Graph** (`seq_out`, `causal_out`, top-24 edges per node) menggantikan matriks padat $O(N^2)$.
+  - **Konsolidasi Tidur (SWR)**: **Hippocampal Replay + Tononi-Cirelli Synaptic Homeostasis (SHY)** (`0.996` global downscaling) + **SET Structural Plasticity** (pruning & regrowth sinaps lemah).
+  - **Persistensi Biner Lokal**: `living_brain.bin` (`magic: LIVEBR06`).
+- **`server.ts`**:
+  - Server Express lokal murni (port `3000`) sebagai jembatan stdin/stdout JSON-lines ke proses C++ persisten. **Nol panggilan HTTP keluar.**
+- **Frontend (`src/`)**:
+  - 4 tab fokus lokal: **`Live Umwelt`**, **`Cortical Field`** (termasuk panel `Subcortical Circuits`), **`Symbol Grounding`**, dan **`Lab Protocol`**.
+
+---
+
+## 3. Ringkasan Celah Nyata Menuju AI Lokal HP yang Kuat (Non-Transformer)
+
+Untuk bergerak naik dari agen sensorimotor-simbolik mini menuju kecerdasan lokal HP yang benar-benar cerdas (tanpa Transformer):
+1. **Memori Sekuens & Konteks Panjang $O(1)$ per Token**: Perlu arsitektur rekuren kontinu / State-Space (`linear RNN / SSM / Liquid Time-Constant / gated delta rule`) agar mampu memproses kalimat & wacana panjang dalam memori tetap.
+2. **Kapasitas Memori Asosiatif Besar Hemat RAM**: Terapkan kuantisasi `INT8`/`INT4` dan *Product-Key Memory* lokal (hasil lab `R25`: `30,000` konsep dalam `7.96 MB` RAM, `51 µs/query`) untuk engram pengetahuan & pengalaman lokal di HP.
+3. **Belajar Simbol + Sintaksis Rekursif Lebih Dalam**: Memperluas dari klausa pendek `(objek, lokasi, negasi)` ke komposisi berjenjang multi-klausa tanpa aturan hardcoded.
+4. **Target Eksekusi Mobile Asli**: Porting inti C++ bebas dependensi berat dari AVX2 ke **ARM NEON / Android NDK / WebAssembly** dengan profil RAM/baterai ketat.
+
+---
+
+## 4. Log Eksperimen & Perubahan Berkelanjutan
+
+- **[2026-12-19] Audit Menyeluruh & Riset `R25`**:
+  - Perbaikan scoping negasi di `experience_symbol_stream` (`prev_is_op && head.usage >= 1.0`).
+  - Benchmark lokal skalabilitas PKM + INT8:
+    - `N = 1,000`: `0.34 MB RAM`, `21 µs/query`, `99.5% Noisy@3`.
+    - `N = 10,000`: `2.79 MB RAM`, `27 µs/query`, `95.5% Clean@1 / 100% Exact@1`.
+    - `N = 30,000`: `7.96 MB RAM`, `51 µs/query`, `96.5% Clean@1 / 100% Exact@1`.
+  - Ablasi sirkuit biologis (3-seed embodied benchmark):
+    - `Baseline_LIVEBR04`: P1 `Food=29.0, Haz=52.3, Wall=71.0` | P2 `Inv Food=8.7` | P3 `Blind Food=4.7` | `MSE=0.00314`.
+    - `+TRN + Cerebellum + Amygdala (NE-gated) + Tononi SHY`: P1 `Food=40.0 (+38%), Wall=40.7 (-43%)` | P2 `Inv Food=11.3` | `MSE=0.00283`.
+    - `Only TRN + Cerebellum + SHY`: P2 `Inv Food=13.3 (+53%)` | P3 `Blind Food=5.3` | `MSE=0.00228 (-27%)`.
+- **[2026-12-19] Pembersihan Total Modul Internet → `LIVEBR06` (Fokus Lokal HP)**:
+  - Menghapus seluruh `WebConceptGraph`, `perceive_internet`, `json_get_links`, command `internet_perceive`, `fetchLiveWebPage`, `/api/internet/*`, dan `src/components/InternetUmweltView.tsx`.
+  - Menyimpan seluruh peningkatan lokal yang bermanfaat untuk efisiensi on-device (`Cerebellum`, `TRN`, `Amygdala` kanal `32..63`, `Tononi SHY/SET`, sparse edges, `MAX_SYMS=2048`).
+  - Menambahkan pengukuran `avgTickUs` pada `--lab`.
+  - Hasil `--lab` `LIVEBR06` (2000 ticks): **`avgTickUs = 847.7 µs`**, **`binary = 251 KB`**, `good=6, bad=12, walls=13, predMse=0.00203, cbMse=0.02202`, dan **`0` referensi internet tersisa** di `engine/`, `server.ts`, maupun `src/`.
+- **[2026-12-19] Riset `R26` & Terobosan `LIVEBR07` (Anggaran `< 90 MB`, 100% Lokal Non-Transformer)**:
+  - **Eksperimen Lab `R26` (sebelum integrasi)**:
+    - *Sparse Delta Memory / Gated DeltaNet* (Yang et al., ICLR 2025; SDM 2026): pada `L=256`, matriks tunggal Linear `73.5%` (Ovw `41.3%`), Delta `28.9%`, GatedDelta `24.1%`, sedangkan **`SparseDelta16: 99.961% (Ovw 100%)`**. Diperbesar ke **`SDM-256` (`4.00 MB`)**: **`100.00% Recall@1` & `100.00% Overwrite` hingga `L=2048` token**.
+    - *3-Timescale `e-prop`* (Bellec et al., *Nature Comms* 2020, 5-seed): `Delay=10`: `77.7% -> 95.3%` | `Delay=25`: `51.3% -> 88.7%` | `Delay=45`: `52.0% -> 81.0%` | `Delay=70`: `50.3% -> 72.0%`.
+    - *U-Trap Planning*: `Depth=3 Beam=6` gagal (osilasi 80 langkah) vs `Depth=10 Beam=20` berhasil (16 langkah, 1 hazard).
+    - *Recursive Depth-Permuted FHRR (`VSA_D=256`)*: `Depth 6 Exact Unbind = 6/6 (100%)`.
+  - **Integrasi `LIVEBR07` ke `engine/splitbrain.cpp`, `server.ts`, & UI (`Reasoning & Memory` tab)**:
+    - Skalasi kapasitas nyata (`< 90 MB`): `Z1_DIM=320 (K=28)`, `Z2_DIM=48`, `H_DIM=768 (K=20)`, `GRAN_DIM=256 (K=16)`, `VSA_D=256`, `hippo_cap=1024`, `MAX_SYMS=4096`.
+    - Integrasi **`SparseDeltaMemory` (`SDM-256`, `4.00 MB`, $O(1)$ per token)** + uji mandiri `sdm_test`.
+    - Integrasi **3-Timescale `e-prop`** (`decay 0.80 / 0.95 / 0.985`, bobot `0.50 / 0.35 / 0.15`) di `step_tick`.
+    - Upgrade `select_action` ke **Depth-4 Beam Lookahead Tree (`beam=4`)** dengan pemangkasan cabang bahaya (*hazard pruning*) & `thread_local` reuse (`avgTickUs=7.60 ms` vs budget `40 ms` @ 25 Hz).
+    - Integrasi **`DeliberativeReasoner` (System-2)** lokal (nol aturan hardcoded): graf aturan kausal/deduktif, fakta polaritas, resolusi anafora (`itu`/`tadi`/`it`/`that`), deteksi siklus, pemangkasan kontradiksi, dan *backtracking* melalui `POST /api/brain/reason`.
+    - Binary magic dinaikkan ke **`LIVEBR07`** (persistensi penuh `SDM-256`, `e-prop` med/slow, aturan, dan fakta).
+  - **Hasil Terukur `LIVEBR07` (Live HTTP + `--lab`)**:
+    - Ukuran: binary **`345 KB`**, RAM aktif **`7.39 MB`**, file state **`7.7 MB`** (`living_brain.bin` — jauh di bawah batas `90 MB`).
+    - `--lab` (2000 ticks, vs `LIVEBR06`): `good: 6 -> 16 (+167%)`, `bad: 12 -> 8 (-33%)`, `cbMse: 0.02202 -> 0.01727 (-21.6%)`, `predMse: 0.00223`, `avgTickUs: 7601.32 µs`.
+    - Perbandingan cepat `PLAN_BEAM=3` vs `4`: `beam=3` (`6152 µs`, `good=10, bad=17, walls=49`) kalah jauh dari `beam=4` (`7601 µs`, `good=16, bad=8, walls=36`), sehingga `beam=4` dipertahankan.
+    - Uji live `SDM-256` (`items=2048`): **`Recall@1 = 100.00%`**, **`Overwrite = 100.00%`**, **`3.70 µs/token`** (`4.00 MB`).
+    - Uji live penalaran: anafora `itu -> terpeleset` berhasil; kueri `hujan -> jatuh` **`entailed=true, depth=3, backtracks=1, conf=0.7524, path=[hujan -> licin -> terpeleset -> jatuh]`** (berhasil melewati cabang buntu `buntu_1`); kueri kontradiksi `hujan -> aman` **`entailed=false, contradicted=true, backtracks=2`**.
+    - Verifikasi isolasi lokal: `POST /api/internet/step -> 404`.
+  - **Evaluasi Jujur vs Model Frontier ("Astra")**:
+    - **Yang sudah benar-benar tercapai**: memori asosiatif $O(1)$ skala panjang sempurna (`100%` @ `L=2048`, `4 MB`), kredit temporal tertunda jauh lebih kuat (`e-prop` 3-skala), perencanaan lookahead pohon beam (`+167%` makanan, `-33%` bahaya), pengikatan FHRR rekursif hingga kedalaman 6, serta penalaran multi-hop dengan anafora & deteksi kontradiksi — semuanya **100% lokal, `< 8 MB`, tanpa Transformer**.
+    - **Yang masih belum setara Astra**: pengetahuan dunia umum yang luas (butuh bank konsep/engram terkuantisasi lokal seperti PKM `65k–500k` konsep yang diajarkan dari pengalaman/dokumen offline) serta kefasihan sintesis bahasa bebas multi-paragraf alami tanpa LLM.
+- **[2026-12-19] Riset `R27` & Pelipatgandaan + Hardening → `LIVEBR08` (68.518 Neuron, 13,62M Sinaps, `32,17 MB`)**:
+  - **Eksperimen Lab `R27` (sebelum integrasi)**:
+    - *Precision × Capacity Frontier (`D=128`, 4.096 neuron)*:
+      - `FP64`: `4,00 MB`, `Cap@4MB=4.096`, `Clean=100%`, `Noisy25%=98,29%`, `516,77 µs/q`.
+      - `FP32`: `2,00 MB`, `Cap@4MB=8.192`, `Clean=100%`, `Noisy25%=98,29%`, `535,72 µs/q`.
+      - **`INT8_row`**: **`0,52 MB` (7,7× lebih kecil)**, **`Cap@4MB=31.775`**, **`Clean=100%`**, **`Noisy25%=98,41%`**, **`72,74 µs/q` (7,1× lebih cepat)**.
+      - `Ternary2b`: `0,12 MB`, `Cap@4MB=131.072`, `Clean=100%`, `Noisy25%=98,41%`, `2746,14 µs/q` (butuh LUT AVX2/NEON agar cepat).
+    - *Active Dendrites (`B=4` cabang NMDA) vs Point Neurons (3-seed continual learning Task A→B→C→D→A)*:
+      - `PointNeuron`: avg forgetting **`0,4755`**.
+      - **`ActiveDendrites (B=4)`**: avg forgetting **`0,0737` (-84,5% lupa katastrofik!)**.
+    - *ALIF Adaptive Threshold vs Fixed Rate (`N=256`, aliran timpang 70/20/10)*:
+      - `DeadNeurons`: `174/256 (68,0%)` → **`159/256 (62,1%)`**; `NormEntropy`: `0,703` → **`0,743`**; `RareC_vs_A_Overlap`: `0,230` → **`0,206`**.
+    - *Scaled SDM (`L=4096`)*: `SDM-256 (4 MB): 99,98%` | `SDM-512 (8 MB): 100,00% (4,75 µs)` | **`SDM-1024 (16 MB, rank 65.536): 100,00% Recall & Overwrite (4,29 µs)`**.
+    - *INT8 Microcolumn Cortex (`512 × 128 = 65.536` neuron, `8,38 MB`, `30.000` pola)*: `probe=16` → `Clean@1=98,40%`, `Noisy@1=85,10%`, `Query=29,27 µs`.
+  - **Integrasi & Hardening `LIVEBR08` (`engine/splitbrain.cpp`, `server.ts`, `ReasoningLabView.tsx`, `CorticalFieldView.tsx`)**:
+    - Neuron korteks inti naik **`1.526` → `2.982`** (`Z1=512, K=40` + **ALIF**; `Z2=96`; `H=1536, K=28` + **4-Branch Active Dendrites**; `GRAN=512, K=24`; `VSA_D=512`; `MAP=16×16=256`; `hippo_cap=1536`; `MAX_SYMS=8192`).
+    - Penambahan **`Int8MicroCortex` (`65.536` neuron INT8 nyata, `8,45M` sinaps dalam `8,38 MB`)** yang menerima engram otomatis dari pengalaman ber-salience tinggi (`sal > 0,28`) dan dapat diuji live lewat `op: "microcortex_test"`.
+    - Upgrade **`SDM-256` → `SDM-1024` (`16,00 MB`, `4,19M` sinaps delta)**.
+    - **Hardening**: sanitasi `safe_finite()` anti NaN/Inf pada neuromodulator & error, **atomic save (`.tmp` → `rename()`)**, serta validasi batas buffer ketat pada `load()`.
+  - **Hasil Terukur `LIVEBR08` (Live HTTP + `--lab`)**:
+    - Total **68.518 neuron nyata** & **13.622.336 sinaps nyata** (`+45×` neuron & `+9,8×` sinaps dari `LIVEBR07`), binary **`362 KB`**, RAM aktif **`32,17 MB`**, file `living_brain.bin` **`33 MB`** (baru **35,7%** dari anggaran `90 MB`).
+    - `--lab` (2000 ticks): `good` meningkat konsisten (`6 -> 16 -> 20`), `bad=11`, `cbMse` turun konsisten (`0,02202 -> 0,01727 -> 0,01645`), `avgTickUs = 15.218,8 µs` (`15,22 ms/tick`, masih `2,6×` lebih cepat dari batas `40 ms` / 25 Hz).
+    - Live `SDM-1024 (2048 item)`: **`Recall@1 = 100,00%`, `Overwrite = 100,00%`, `4,09 µs/write`**.
+    - Live `INT8 Microcortex (10.000 pola, probe=16)`: **`Clean@1 = 100,00%`, `Noisy@1 = 92,90%`, `21,80 µs/query`**.
+    - Live penalaran 3-hop + anafora (`panas -> uap -> itu -> awan -> hujan`): **`entailed=true, depth=3, conf=0,7866`**.
+    - Catatan jujur: tetap belum setara 86 miliar neuron biologis maupun LLM frontier dalam pengetahuan dunia bebas dan kefasihan bahasa multi-paragraf alami, tetapi kini memiliki fondasi memori, plastisitas tanpa lupa katastrofik, dan kepadatan sinaps lokal yang jauh lebih kuat dan tahan banting.
+
+
