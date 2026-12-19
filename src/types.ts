@@ -152,6 +152,7 @@ export interface BrainState {
 
 export interface ArchitectureTelemetry {
   version: string;
+  simdArch?: string;
   z1Dim: number;
   z2Dim: number;
   hDim: number;
@@ -165,6 +166,7 @@ export interface ArchitectureTelemetry {
   alifEnabled?: boolean;
   corticalNeurons?: number;
   microcortexNeurons?: number;
+  ternaryNeurons?: number;
   totalNeurons?: number;
   totalSynapses?: number;
   stateBytes: number;
@@ -180,16 +182,29 @@ export interface MemoryTelemetry {
   totalOverwrites: number;
   totalQueries: number;
   lastWriteUs: number;
+  sdmLastPred?: string;
+  sdmLastSim?: number;
   microcortexBytes?: number;
   microcortexStored?: number;
   microcortexCap?: number;
   microcortexWrites?: number;
+  microcortexQueries?: number;
+  microcortexLastSim?: number;
+  microcortexLastVal?: number;
+  ternaryBytes?: number;
+  ternaryStored?: number;
+  ternaryCap?: number;
+  ternaryWrites?: number;
+  ternaryQueries?: number;
+  ternaryLastSim?: number;
+  ternaryLastVal?: number;
 }
 
 export interface PlannerTelemetry {
   depth: number;
   beamWidth: number;
   prunedBranches: number;
+  escalations?: number;
 }
 
 export interface RuleEntry {
@@ -210,6 +225,9 @@ export interface ProofResult {
   depth: number;
   backtracks: number;
   confidence: number;
+  sdmChecked?: number;
+  sdmConfirmed?: number;
+  sdmSim?: number;
   resolvedStart: string;
   resolvedGoal: string;
   goalNegated: boolean;
@@ -252,6 +270,21 @@ export interface MicrocortexTestResponse {
   error?: string;
 }
 
+export interface TernaryTestResponse {
+  ok: boolean;
+  op: string;
+  totalNeurons: number;
+  totalSynapses: number;
+  stored: number;
+  cleanPct: number;
+  noisyPct: number;
+  avgWriteUs: number;
+  avgQueryUs: number;
+  simdArch?: string;
+  stateBytes: number;
+  error?: string;
+}
+
 export interface ReasonOpResponse {
   ok: boolean;
   op?: string;
@@ -261,6 +294,9 @@ export interface ReasonOpResponse {
   depth?: number;
   backtracks?: number;
   confidence?: number;
+  sdmChecked?: number;
+  sdmConfirmed?: number;
+  sdmSim?: number;
   resolvedStart?: string;
   resolvedGoal?: string;
   goalNegated?: boolean;

@@ -112,5 +112,30 @@ Untuk bergerak naik dari agen sensorimotor-simbolik mini menuju kecerdasan lokal
     - Live `INT8 Microcortex (10.000 pola, probe=16)`: **`Clean@1 = 100,00%`, `Noisy@1 = 92,90%`, `21,80 µs/query`**.
     - Live penalaran 3-hop + anafora (`panas -> uap -> itu -> awan -> hujan`): **`entailed=true, depth=3, conf=0,7866`**.
     - Catatan jujur: tetap belum setara 86 miliar neuron biologis maupun LLM frontier dalam pengetahuan dunia bebas dan kefasihan bahasa multi-paragraf alami, tetapi kini memiliki fondasi memori, plastisitas tanpa lupa katastrofik, dan kepadatan sinaps lokal yang jauh lebih kuat dan tahan banting.
+- **[2026-12-19] Riset `R28` & Integrasi Closed-Loop Penuh → `LIVEBR09` (199.590 Neuron, 30,47M Sinaps, `37,05 MB`)**:
+  - **Eksperimen Lab `R28` (sebelum integrasi)**:
+    - *2-Bit Ternary Bitplane (`131.072` neuron, `D=128`, `30.000` pola, `4,16 MB`)*:
+      - `Ternary_Naive` (unpack): `1.434,80 µs/query`, `Clean@1=100,00%`, `Noisy@1=60,30%`.
+      - **`Ternary_Bitplane` (`uint64_t` POPCOUNT, `thr=0,5·E[|x|]`, `kp=32`)**: **`27,10 µs/query` (`53×` lebih cepat!)**, **`Clean@1=100,00%`**, **`Noisy@1=81,40%`** (bahkan mengalahkan `FloatRerank` `81,30%` @ `230,71 µs`).
+    - *U-Trap Planning dengan/tanpa Inhibition-of-Return (IOR)*:
+      - Tanpa IOR: `Fixed_D4_B4` maupun `Adaptive_D4->D10B20` gagal (`80` langkah, macet di `(5,6)`).
+      - Dengan IOR: `Fixed_D4B4+IOR` lolos (`53` langkah) | **`Adaptive_D10B20+IOR`** lolos (**`51` langkah, hanya `14` eskalasi**).
+  - **Integrasi `LIVEBR09` (seluruh terobosan kini closed-loop & terhubung aktif)**:
+    - **Closed-loop `Int8MicroCortex` (`65.536` neuron, `8,45M` sinaps, `8,44 MB`)**: ditambah `val_tag` (`64 KB`), kernel SIMD portabel (`AVX2` / `ARM NEON` / scalar), kini **di-query setiap tick** sebelum aksi dan memengaruhi bias keputusan ketika `sim > 0,65`.
+    - **Closed-loop `TernaryCortexBank` (`131.072` neuron 2-bit, `16,84M` sinaps, `4,27 MB`)**: bit-sliced `POPCOUNT` portabel + `val_tag` (`128 KB`), ditulis & di-query setiap tick untuk familiaritas/valensi episodik jangka panjang + endpoint uji `op: "ternary_test"`.
+    - **Closed-loop `SDM-1024` (`16,00 MB`)**: ditambah `recall_label()`, kini **di-query otomatis setiap tick** (prediksi event aksi) **dan di dalam `DeliberativeReasoner::query()`** untuk memverifikasi fakta simbolik (`sdmChecked`, `sdmConfirmed`, `sdmSim`).
+    - **Adaptive Deep U-Trap Planner + IOR**: normal `D=4, B=4`, otomatis eskalasi ke **`D=10, B=20`** + penalti kunjungan `place_visits` saat stagnan/terjebak (`disp < 0,045`, `wall_streak >= 3`, atau `visits >= 4,0`).
+    - **Portabilitas SIMD & Hardening**: lapisan abstraksi `AVX2` / `ARM NEON` / `PORTABLE_SCALAR` (terverifikasi lolos kompilasi `-mavx2 -mfma` **maupun** `-mno-avx2`, masing-masing `394 KB`), serta **`fnv1a_update` resmi diaktifkan menjadi footer checksum FNV-1a 64-bit** pada seluruh payload `living_brain.bin` (magic **`LIVEBR09`**, simpan atomik `.tmp → rename`).
+  - **Hasil Terukur `LIVEBR09` (Live HTTP + `--lab`)**:
+    - Total **199.590 neuron nyata** (`2.982` inti + `65.536` INT8 + `131.072` Ternary) & **30.465.088 sinaps nyata** (`+2,9×` neuron dari `LIVEBR08`, `+130,8×` dari `LIVEBR07`), binary **`394 KB`**, RAM aktif **`37,05 MB`**, file `living_brain.bin` **`38 MB`** (**41,2%** dari batas `90 MB`).
+    - Kalibrasi `--lab` (2000 ticks):
+      - Draf awal (ambang terlalu agresif): `good=9, bad=28, walls=33, avgTickUs=37,30 ms`.
+      - **Setelah kalibrasi ambang eskalasi & keyakinan memori**: **`good: 6 -> 16 -> 20 -> 42 (+110%)`**, **`walls: 57 -> 19 (-66,7%)`**, `bad=39` (trade-off eksplorasi lebih agresif; `good/walls = 2,21` vs `0,35`), `cbMse=0,0233`, `avgTickUs = 26,62 ms/tick` (masih di bawah batas `40 ms` / 25 Hz).
+    - Bukti closed-loop live (`ticks=149`): `mcQ=148 (mcW=33)`, `tcQ=148 (tcW=56)`, `sdmQ=148 (sdmW=8, pred="nutrient")`, `escalations=57`.
+    - Live `Int8MicroCortex (10.000 pola, probe=16, AVX2)`: **`Clean@1=100,00%, Noisy@1=92,90%, 12,17 µs/query`** (`1,8×` lebih cepat dari `LIVEBR08` `21,8 µs`!).
+    - Live `TernaryCortexBank (15.000 pola, probe=32, POPCOUNT)`: **`Clean@1=100,00%, Noisy@1=92,10%, 5,60 µs/write, 26,57 µs/query`** dalam **`4,27 MB`**.
+    - Live `SDM-1024 (2048 item)`: **`Recall@1=100,00%, Overwrite=100,00%, 4,34 µs/write`**.
+    - Live System-2 + SDM cross-check (`hujan -> jatuh`): **`entailed=true, depth=2, conf=0,855, sdmChecked=2, sdmConfirmed=2, sdmSim=1,00`**.
+    - Catatan jujur: tetap belum setara 86 miliar neuron biologis maupun LLM frontier dalam wawasan bebas dan bahasa multi-paragraf alami; langkah berikutnya bila ingin melangkah lebih jauh adalah pengajaran korpus/pengetahuan offline ke bank memori terkuantisasi (masih tersisa `~52 MB` ruang RAM/disk) serta kompilasi uji langsung di Android NDK (`ARM NEON`).
 
 

@@ -361,6 +361,15 @@ async function bootstrap() {
         res.json(data);
         return;
       }
+      if (op === "ternary_test") {
+        const rawItems = Math.round(Number(req.body?.items ?? 15000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(30000, rawItems)) : 15000;
+        const rawProbes = Math.round(Number(req.body?.probes ?? 32));
+        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(32, rawProbes)) : 32;
+        const data = await bridge.send({ cmd: "reason_op", op, items, probes });
+        res.json(data);
+        return;
+      }
       if (op === "clear_knowledge") {
         const data = await bridge.send({ cmd: "reason_op", op });
         res.json(data);
