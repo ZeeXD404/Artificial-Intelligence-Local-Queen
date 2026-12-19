@@ -63,6 +63,23 @@ export interface LearnedSymbol {
   text: string;
   specificity: number;
   usage: number;
+  valence?: number;
+  modStrength?: number;
+  isModifier?: boolean;
+}
+
+export interface CognitiveMapState {
+  size: number;
+  estX: number;
+  estY: number;
+  estTheta: number;
+  cells: number[];
+}
+
+export interface CausalLink {
+  from: string;
+  to: string;
+  weight: number;
 }
 
 export interface TraceSample {
@@ -87,6 +104,7 @@ export interface BrainState {
   emittedTokens: EmittedToken[];
   neuromodulators: Neuromodulators;
   agent: AgentTelemetry;
+  cognitiveMap?: CognitiveMapState;
   sensors: number[];
   predictedSensors: number[];
   z1: number[];
@@ -95,6 +113,8 @@ export interface BrainState {
   imaginedPath: TrajectoryPoint[];
   entities: WorldEntityState[];
   learnedSymbols: LearnedSymbol[];
+  causalLinks?: CausalLink[];
+  recalledCausal?: string[];
   trace: TraceSample[];
 }
 
@@ -111,6 +131,7 @@ export interface InteractResponse {
   da: number;
   ne: number;
   ticksLived: number;
+  recalledCausal?: string[];
 }
 
 export interface SwrSleepResponse {

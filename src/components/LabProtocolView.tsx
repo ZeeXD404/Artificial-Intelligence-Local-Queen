@@ -38,15 +38,28 @@ export function LabProtocolView({
     const wasPaused = state.paused;
     await onWorldAction({ action: "set_paused", paused: true });
 
+    const ax = state.agent.x;
+    const ay = state.agent.y;
+    const th = state.agent.theta;
+    const pt = (angOff: number, dist: number) => ({
+      x: Math.max(-0.95, Math.min(0.95, ax + Math.cos(th + angOff) * dist)),
+      y: Math.max(-0.95, Math.min(0.95, ay + Math.sin(th + angOff) * dist)),
+    });
+    const fPt = pt(0, 0.24);
+    const lPt = pt(Math.PI / 2, 0.28);
+    const rPt = pt(-Math.PI / 2, 0.28);
+
     const episodes = [
-      { kind: "spawn_food", x: 0.14, y: 0.0, phrase: "ada makanan di depan kamu", reward: 0.65 },
-      { kind: "spawn_hazard", x: 0.16, y: 0.0, phrase: "awas ada bahaya di depan", reward: -0.65 },
-      { kind: "spawn_shelter", x: 0.0, y: 0.0, phrase: "sekarang kamu aman di sini", reward: 0.45 },
+      { kind: "spawn_food", x: fPt.x, y: fPt.y, phrase: "ada makanan depan", reward: 0.75 },
+      { kind: "spawn_food", x: lPt.x, y: lPt.y, phrase: "ini makanan sebelah kiri", reward: 0.75 },
+      { kind: "spawn_food", x: rPt.x, y: rPt.y, phrase: "ini makanan sebelah kanan", reward: 0.75 },
+      { kind: "spawn_hazard", x: fPt.x, y: fPt.y, phrase: "awas bukan makanan tapi bahaya", reward: -0.78 },
+      { kind: "spawn_shelter", x: ax, y: ay, phrase: "sekarang kamu aman", reward: 0.45 },
     ] as const;
 
-    for (let round = 0; round < 6; round++) {
+    for (let round = 0; round < 5; round++) {
       for (const ep of episodes) {
-        await onWorldAction({ action: ep.kind, x: ep.x, y: ep.y });
+        await onWorldAction({ action: ep.kind, x: ep.x, y: ep.y, isolate: true });
         await onInteract(ep.phrase, ep.reward, true);
       }
     }
@@ -56,7 +69,7 @@ export function LabProtocolView({
     }
     setRunningBatch(null);
     setLastReport(
-      "Completed 18 noisy cross-situational caregiver exchanges across Alpha, Beta, and Shelter contexts. Open Symbol Grounding to compare filler vs content specificity."
+      "Completed 25 noisy cross-situational caregiver exchanges across directional food, shelter, and negation contrast contexts. Open Symbol Grounding to inspect operators, valence, and steering probes."
     );
   };
 

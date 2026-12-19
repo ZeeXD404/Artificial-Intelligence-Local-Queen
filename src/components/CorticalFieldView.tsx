@@ -208,6 +208,76 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
         </section>
       </div>
 
+      {/* 8x8 Entorhinal Allocentric Cognitive Map */}
+      {state.cognitiveMap && state.cognitiveMap.cells.length === 64 && (
+        <section className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Entorhinal 8×8 Allocentric Cognitive Map
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Path-integrated self-localization and decaying place-valence memory used for blind spatial verbal recall.
+              </p>
+            </div>
+            <span className="font-mono text-xs text-slate-600 tabular-nums">
+              est ({state.cognitiveMap.estX.toFixed(2)}, {state.cognitiveMap.estY.toFixed(2)}) · θ{" "}
+              {((state.cognitiveMap.estTheta * 180) / Math.PI).toFixed(0)}°
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-12 md:items-center">
+            <div className="md:col-span-5">
+              <div className="mx-auto grid max-w-[260px] grid-cols-8 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
+                {Array.from({ length: 8 }, (_, rowTop) => {
+                  const iy = 7 - rowTop;
+                  return Array.from({ length: 8 }, (_, ix) => {
+                    const idx = iy * 8 + ix;
+                    const val = state.cognitiveMap?.cells[idx] ?? 0;
+                    const agentIx = Math.max(
+                      0,
+                      Math.min(7, Math.floor(((state.cognitiveMap?.estX ?? 0) + 1) * 4))
+                    );
+                    const agentIy = Math.max(
+                      0,
+                      Math.min(7, Math.floor(((state.cognitiveMap?.estY ?? 0) + 1) * 4))
+                    );
+                    const isHere = ix === agentIx && iy === agentIy;
+                    return (
+                      <div
+                        key={`${ix}-${iy}`}
+                        title={`Cell (${ix},${iy}): place_val=${val.toFixed(3)}`}
+                        style={{ backgroundColor: activationColor(val) }}
+                        className={`flex aspect-square items-center justify-center font-mono text-[9px] tabular-nums ${
+                          isHere ? "ring-1 ring-slate-900 font-bold text-slate-950" : "text-slate-700"
+                        }`}
+                      >
+                        {isHere ? "◎" : Math.abs(val) > 0.12 ? val.toFixed(1) : ""}
+                      </div>
+                    );
+                  });
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-600 md:col-span-7">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span>Cyan cells (+valence)</span>
+                <span className="font-mono text-cyan-700 tabular-nums">Nutrient / Shelter trace</span>
+              </div>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span>Amber cells (-valence)</span>
+                <span className="font-mono text-amber-700 tabular-nums">Hazard / Wall collision trace</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Marked cell (◎)</span>
+                <span className="font-mono text-slate-900 tabular-nums">Current path-integrated ego pose</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* 40-Channel Predictive Coding Comparison */}
       <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

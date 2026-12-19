@@ -266,6 +266,9 @@ async function bootstrap() {
         const y = Number(req.body?.y ?? 0);
         payload.x = Number.isFinite(x) ? Math.max(-0.95, Math.min(0.95, x)) : 0;
         payload.y = Number.isFinite(y) ? Math.max(-0.95, Math.min(0.95, y)) : 0;
+        if (req.body?.isolate === true) {
+          payload.isolate = true;
+        }
       } else if (action === "step_ticks") {
         const ticks = Math.round(Number(req.body?.ticks ?? 1));
         payload.ticks = Number.isFinite(ticks) ? Math.max(1, Math.min(2000, ticks)) : 1;
