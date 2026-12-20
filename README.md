@@ -137,5 +137,32 @@ Untuk bergerak naik dari agen sensorimotor-simbolik mini menuju kecerdasan lokal
     - Live `SDM-1024 (2048 item)`: **`Recall@1=100,00%, Overwrite=100,00%, 4,34 µs/write`**.
     - Live System-2 + SDM cross-check (`hujan -> jatuh`): **`entailed=true, depth=2, conf=0,855, sdmChecked=2, sdmConfirmed=2, sdmSim=1,00`**.
     - Catatan jujur: tetap belum setara 86 miliar neuron biologis maupun LLM frontier dalam wawasan bebas dan bahasa multi-paragraf alami; langkah berikutnya bila ingin melangkah lebih jauh adalah pengajaran korpus/pengetahuan offline ke bank memori terkuantisasi (masih tersisa `~52 MB` ruang RAM/disk) serta kompilasi uji langsung di Android NDK (`ARM NEON`).
-
-
+- **[2026-12-19] Riset `R29` & Integrasi Penuh Seluruh Sisa Terobosan `R25–R27` → `LIVEBR10` (265.126 Neuron, 38,92M Sinaps, `41,38 MB`)**:
+  - **Eksperimen Lab `R29` (sebelum integrasi)**:
+    - *Sekuensial `O(1)` (`GatedSSM_LTC` vs `SelectiveSSM` energy-selective, `H=64, IN=16, 12,5 KB`)*:
+      - `GatedSSM_LTC` polos (LMS tanpa normalisasi, tanpa selektivitas energi): `L=32: 41,25% | L=64: 36,25% | L=128: 18,75% | L=256: 30,00% | L=512: 25,00%` (`2,76 µs/tok`).
+      - **`SelectiveSSM` ($\alpha_i = \text{decay\_base}_i^{\text{sel}}$ + NLMS readout)**: **`L=32: 100,00% (2,31 µs/tok) | L=64: 100,00% (2,30 µs) | L=128: 100,00% (2,32 µs) | L=256: 100,00% (2,41 µs) | L=512: 100,00% (2,31 µs)`**.
+    - *Bank Pengetahuan `INT4_Packed` (`65.536` neuron × `128` dim, 2 bobot/byte, `4,35 MB`)*:
+      - `Stored=19.953 | Write=10,79 µs | Query=27,42 µs | Clean@1=99,90% | Noisy@1=87,90%`.
+  - **Ablasi 3-Mode `Amygdala` (`--lab <0|1|2>`, 2000 ticks, pada `LIVEBR10`)**:
+    | Mode Amygdala | `avgTickUs` | `good` | `bad` | `walls` | `escalations` | `predMse` | `cbMse` |
+    | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    | `0` (OFF) | `25.605,1 µs` | `26` | `43` | `58` | `1.146` | `0,002317` | `0,011947` |
+    | **`1` (NE-gated, `NE > 0,38`, default)** | **`24.998,6 µs`** | **`26`** | **`34`** | `75` | **`1.015`** | **`0,001820`** | **`0,013230`** |
+    | `2` (Always-on) | `27.195,8 µs` | `19` | `25` | **`38`** | `1.318` | `0,004402` | `0,036231` |
+    - *Temuan*: `NE-gated` (`mode 1`) mengalahkan `always-on` pada hampir semua metrik prediksi & efisiensi (`good: 19 → 26`, `predMse -59%`, `cbMse -63%`, `avgTickUs: 27,2 → 25,0 ms`), menekan `bad` `-21%` vs `OFF` (`43 → 34`), serta memangkas `cbMse` `-43%` dibanding `LIVEBR09` (`0,02334 → 0,01323`). Trade-off jujur: `walls` naik (`38` → `75` pada seed 2000-tick ini) saat eksplorasi lebih agresif.
+  - **6 Celah `R25–R27` yang Ditutup di `LIVEBR10`**:
+    1. **Recursive depth-permuted FHRR bind/unbind (`+d_shift` / `-d_shift`)** aktif penuh di `comprehend_and_prime()::flush_clause()` + `GammaSlot::depth_shift` + endpoint uji `fhrr_test`.
+    2. **3-timescale `e-prop`** (`0,50·elig + 0,35·elig_m + 0,15·elig_s`) aktif pada feedback `interact` (`W_val` & `W_pol`), bukan hanya di `step_tick`.
+    3. **Full `Beam-20` rollout pada ply `4..9`** memakai model kinematik + peta kognitif (`place_val`/`place_visits`) + `W_q` untuk seluruh kandidat beam tanpa meruntuhkannya ke `neural_cap=1` — bahkan lebih cepat (`26,62 → 25,00 ms/tick`).
+    4. **Portabilitas Mobile/WASM**: `engine/CMakeLists.txt` & `engine/build_mobile.sh` (`scalar`, `android arm64-v8a NEON`, `wasm`), deteksi otomatis `AVX2/FMA` di `server.ts` (tidak lagi hardcode `-mavx2 -mfma`), dan lolos kompilasi `-mavx2 -mfma` maupun `-mno-avx2` (`441 KB`).
+    5. **`Amygdala` NE-gated (`amygdala_mode = 1`)** sebagai default berdasarkan hasil ablasi 3-mode di atas.
+    6. **`SelectiveSSM` (`O(1)`, `8.704 B` state / `12,5 KB` total struktur) + `Int4KnowledgeBank` (`65.536` neuron, `8,45M` sinaps, `4,35 MB`)** dengan ingest & query konsep offline (`char n-gram + token bag`, cosine terkuantisasi asli + exact scan saat `count <= 256`, persistensi di `living_brain.bin`).
+  - **Hasil Terukur `LIVEBR10` (Live HTTP + Persistensi)**:
+    - Total **265.126 neuron nyata** (`2.982` inti + `65.536` INT8 + `131.072` Ternary + `65.536` INT4) & **38.919.232 sinaps nyata** (`+32,8%` neuron dari `LIVEBR09`), binary **`445 KB`**, RAM aktif **`41,38 MB`**, `living_brain.bin` **`42,37 MB`** (magic **`LIVEBR10`**, **47,1%** dari batas `90 MB`).
+    - Closed-loop live (`ticks=145`): `mcQ=144, tcQ=144, sdmQ=144, ssmSteps=145`, persistensi lintas restart terverifikasi (`ticksLived=1066, int4Concepts=1`).
+    - Live `ssm_test (delay=512)`: **`100,00%` akurasi, `2,66 µs/tok`, `8.704 B` state**.
+    - Live `fhrr_test (depth=6, D=512)`: **`6/6 (100,0%)`, `minSim=0,923`**.
+    - Live `int4_test (10.000 pola)`: **`Clean@1=100,00%, Noisy@1=84,20%, 9,47 µs/write, 21,42 µs/query`** dalam **`4,35 MB`**.
+    - Live `ingest_knowledge` + parafrase `knowledge_query` (`"fotosintesis"` ← `"tumbuhan cahaya matahari glukosa"`): **`found=true, key="fotosintesis", sim=0,680`**.
+    - Catatan jujur: cross-toolchain `aarch64-linux-gnu-g++`, `em++`, dan `emcc` **belum terpasang** di container ini, sehingga file CMake/script siap pakai sudah dibuat tetapi binary ARM/WASM belum dikompilasi di sini. Secara skala pengetahuan umum dan kefasihan bahasa alami bebas, sistem lokal `42 MB` ini tetap jauh di bawah otak manusia (`86 miliar` neuron) maupun LLM frontier.

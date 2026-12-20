@@ -48,12 +48,23 @@ class LivingBrainBridge {
       }
     }
 
+    let hasAvx2 = false;
+    try {
+      const cpuinfo = fs.readFileSync("/proc/cpuinfo", "utf8");
+      hasAvx2 = /\bavx2\b/i.test(cpuinfo) && /\bfma\b/i.test(cpuinfo);
+    } catch {
+      hasAvx2 = false;
+    }
+    const baseFlags = hasAvx2
+      ? ["-O3", "-mavx2", "-mfma", "-fopenmp", "-pthread", "-std=c++17"]
+      : ["-O3", "-fopenmp", "-pthread", "-std=c++17"];
+
     const targets = [ENGINE_BIN, tmpBin];
     let lastErr = "";
     for (const target of targets) {
       const res = spawnSync(
         "g++",
-        ["-O3", "-mavx2", "-mfma", "-fopenmp", "-pthread", "-std=c++17", ENGINE_CPP, "-o", target],
+        [...baseFlags, ENGINE_CPP, "-o", target],
         { cwd: ROOT_DIR, encoding: "utf8" }
       );
       if (res.status === 0) {
@@ -367,6 +378,48 @@ async function bootstrap() {
         const rawProbes = Math.round(Number(req.body?.probes ?? 32));
         const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(32, rawProbes)) : 32;
         const data = await bridge.send({ cmd: "reason_op", op, items, probes });
+        res.json(data);
+        return;
+      }
+      if (op === "ssm_test") {
+        const rawDelay = Math.round(Number(req.body?.delay ?? 256));
+        const delay = Number.isFinite(rawDelay) ? Math.max(16, Math.min(512, rawDelay)) : 256;
+        const data = await bridge.send({ cmd: "reason_op", op, delay });
+        res.json(data);
+        return;
+      }
+      if (op === "fhrr_test") {
+        const rawDepth = Math.round(Number(req.body?.depth ?? 6));
+        const depth = Number.isFinite(rawDepth) ? Math.max(1, Math.min(6, rawDepth)) : 6;
+        const data = await bridge.send({ cmd: "reason_op", op, depth });
+        res.json(data);
+        return;
+      }
+      if (op === "int4_test") {
+        const rawItems = Math.round(Number(req.body?.items ?? 10000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(20000, rawItems)) : 10000;
+        const data = await bridge.send({ cmd: "reason_op", op, items });
+        res.json(data);
+        return;
+      }
+      if (op === "ingest_knowledge") {
+        const key = typeof req.body?.key === "string" ? req.body.key.trim().slice(0, 120) : "";
+        const value = typeof req.body?.value === "string" ? req.body.value.trim().slice(0, 400) : "";
+        if (!key || !value) {
+          res.status(400).json({ ok: false, error: "Isi konsep (key) dan penjelasan (value)." });
+          return;
+        }
+        const data = await bridge.send({ cmd: "reason_op", op, key, value });
+        res.json(data);
+        return;
+      }
+      if (op === "knowledge_query") {
+        const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
+        if (!query) {
+          res.status(400).json({ ok: false, error: "Isi kueri konsep." });
+          return;
+        }
+        const data = await bridge.send({ cmd: "reason_op", op, query });
         res.json(data);
         return;
       }

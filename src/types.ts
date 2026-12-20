@@ -153,6 +153,7 @@ export interface BrainState {
 export interface ArchitectureTelemetry {
   version: string;
   simdArch?: string;
+  amygdalaMode?: number;
   z1Dim: number;
   z2Dim: number;
   hDim: number;
@@ -167,6 +168,7 @@ export interface ArchitectureTelemetry {
   corticalNeurons?: number;
   microcortexNeurons?: number;
   ternaryNeurons?: number;
+  int4Neurons?: number;
   totalNeurons?: number;
   totalSynapses?: number;
   stateBytes: number;
@@ -198,6 +200,14 @@ export interface MemoryTelemetry {
   ternaryQueries?: number;
   ternaryLastSim?: number;
   ternaryLastVal?: number;
+  int4Bytes?: number;
+  int4Stored?: number;
+  int4Cap?: number;
+  int4Concepts?: number;
+  int4Queries?: number;
+  ssmSteps?: number;
+  ssmEnergy?: number;
+  ssmBytes?: number;
 }
 
 export interface PlannerTelemetry {
@@ -282,6 +292,62 @@ export interface TernaryTestResponse {
   avgQueryUs: number;
   simdArch?: string;
   stateBytes: number;
+  error?: string;
+}
+
+export interface SsmTestResponse {
+  ok: boolean;
+  op: string;
+  delay: number;
+  accPct: number;
+  usPerToken: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface FhrrTestResponse {
+  ok: boolean;
+  op: string;
+  depth: number;
+  exactHits: number;
+  accPct: number;
+  minSim: number;
+  vsaDim: number;
+  error?: string;
+}
+
+export interface Int4TestResponse {
+  ok: boolean;
+  op: string;
+  totalNeurons: number;
+  totalSynapses: number;
+  stored: number;
+  cleanPct: number;
+  noisyPct: number;
+  avgWriteUs: number;
+  avgQueryUs: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface IngestKnowledgeResponse {
+  ok: boolean;
+  op: string;
+  slot: number;
+  key: string;
+  int4Concepts: number;
+  int4Stored: number;
+  error?: string;
+}
+
+export interface KnowledgeQueryResponse {
+  ok: boolean;
+  op: string;
+  found: boolean;
+  key: string;
+  value: string;
+  sim: number;
+  int4Queries: number;
   error?: string;
 }
 
