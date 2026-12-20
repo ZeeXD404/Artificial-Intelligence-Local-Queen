@@ -26,6 +26,8 @@ export interface BioCircuitsStatus {
   trnMean: number;
   trnMax: number;
   amygdalaThreat: number;
+  tbAgreement?: number;
+  tbConsensusConf?: number;
 }
 
 export interface AgentTelemetry {
@@ -233,6 +235,10 @@ export interface BrocaWernickeTelemetry {
   lastRepairs: number;
   lastAbstained: boolean;
   lastLmNext: string;
+  titansTurns?: number;
+  titansSlots?: number;
+  titansLastNuance?: string;
+  titansSurprise?: number;
 }
 
 export interface PlannerTelemetry {
@@ -270,6 +276,17 @@ export interface ProofResult {
   path: string[];
 }
 
+export interface DiscoveredTheoryLaw {
+  ante: string;
+  cons: string;
+  nominalConf: number;
+  support: number;
+  hasSplit: boolean;
+  confounder: string;
+  condPosProb: number;
+  condNegProb: number;
+}
+
 export interface ReasoningState {
   ruleCount: number;
   factCount: number;
@@ -277,6 +294,10 @@ export interface ReasoningState {
   rules: RuleEntry[];
   facts: FactEntry[];
   lastProof: ProofResult;
+  theoryObservations?: number;
+  theorySplits?: number;
+  theoryLawCount?: number;
+  theoryLaws?: DiscoveredTheoryLaw[];
 }
 
 export interface SdmTestResponse {
@@ -373,6 +394,7 @@ export interface KnowledgeQueryResponse {
   value: string;
   sim: number;
   int4Queries: number;
+  morphedStem?: string;
   error?: string;
 }
 
@@ -455,6 +477,88 @@ export interface SsmLmCompleteResponse {
   completion: string;
   topProb: number;
   lmVocabSize: number;
+  error?: string;
+}
+
+export interface TitansTestResponse {
+  ok: boolean;
+  op: string;
+  recall64TPct: number;
+  correctionOverwritePct: number;
+  nuanceAccPct: number;
+  usPerTurn: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface AnalogyTestResponse {
+  ok: boolean;
+  op: string;
+  analogyAccPct: number;
+  novelBlendPct: number;
+  coherentBlendPct: number;
+  pairsTested: number;
+  usPerAnalogy: number;
+  error?: string;
+}
+
+export interface TheoryTestResponse {
+  ok: boolean;
+  op: string;
+  causalDagF1Pct: number;
+  disjointAbductionPct: number;
+  popperRevisionPct: number;
+  splitsTriggered: number;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface MorphemeTestResponse {
+  ok: boolean;
+  op: string;
+  oovStemAccPct: number;
+  oovRoleAccPct: number;
+  monoOccAccPct: number;
+  threeColConsensusPct: number;
+  usPerSample: number;
+  error?: string;
+}
+
+export interface AbduceObserveResponse {
+  ok: boolean;
+  op: string;
+  observations: number;
+  newSplits: number;
+  totalSplits: number;
+  ruleCount: number;
+  abduced: string;
+  abductionScore: number;
+  abductionNote: string;
+  abductionPath: string[];
+  laws: DiscoveredTheoryLaw[];
+  error?: string;
+}
+
+export interface AnalogySolveResponse {
+  ok: boolean;
+  op: string;
+  found: boolean;
+  answer: string;
+  score: number;
+  runnerUp: string;
+  candidatesChecked: number;
+  error?: string;
+}
+
+export interface CreativeBlendResponse {
+  ok: boolean;
+  op: string;
+  found: boolean;
+  synthesis: string;
+  bridge: string;
+  novelty: number;
+  coherence: number;
+  candidatesExplored: number;
   error?: string;
 }
 

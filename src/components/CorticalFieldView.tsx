@@ -296,6 +296,22 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
                   </div>
                 </div>
               </div>
+              {typeof state.bioCircuits.tbAgreement === "number" && (
+                <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                    <div className="text-[10px] text-slate-500">3-Col Consensus Agreement</div>
+                    <div className="mt-0.5 font-semibold text-emerald-700">
+                      {(state.bioCircuits.tbAgreement * 100).toFixed(0)}% ({Math.round(state.bioCircuits.tbAgreement * 3)}/3 col)
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                    <div className="text-[10px] text-slate-500">Consensus Margin Conf</div>
+                    <div className="mt-0.5 font-semibold text-cyan-700">
+                      {(state.bioCircuits.tbConsensusConf ?? 0).toFixed(3)}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

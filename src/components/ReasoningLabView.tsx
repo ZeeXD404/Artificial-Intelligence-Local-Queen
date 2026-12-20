@@ -1,14 +1,19 @@
 import { useState } from "react";
-import { Activity, ArrowRight, BookOpen, CheckCircle2, Cpu, Database, GitBranch, Layers, MessageSquare, ShieldAlert, Trash2 } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, CheckCircle2, Compass, Cpu, Database, FlaskConical, GitBranch, Layers, MessageSquare, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import type {
+  AbduceObserveResponse,
+  AnalogySolveResponse,
+  AnalogyTestResponse,
   BrainState,
   BrocaMonitorTestResponse,
+  CreativeBlendResponse,
   FhrrTestResponse,
   IngestKnowledgeResponse,
   Int4TestResponse,
   KnowledgeQueryResponse,
   LmCoherenceTestResponse,
   MicrocortexTestResponse,
+  MorphemeTestResponse,
   NeuralConceptTestResponse,
   ProofResult,
   ReasonOpResponse,
@@ -17,8 +22,10 @@ import type {
   SsmLmTrainResponse,
   SsmTestResponse,
   TernaryTestResponse,
+  TheoryTestResponse,
   ThinkSpeakResponse,
   ThoughtSpeakTestResponse,
+  TitansTestResponse,
 } from "../types";
 
 interface ReasoningLabViewProps {
@@ -66,6 +73,21 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const [lmTrainText, setLmTrainText] = useState("");
   const [lmPrompt, setLmPrompt] = useState("");
   const [lmComplete, setLmComplete] = useState<SsmLmCompleteResponse | null>(null);
+  const [titansResult, setTitansResult] = useState<TitansTestResponse | null>(null);
+  const [analogyTestResult, setAnalogyTestResult] = useState<AnalogyTestResponse | null>(null);
+  const [theoryTestResult, setTheoryTestResult] = useState<TheoryTestResponse | null>(null);
+  const [morphemeTestResult, setMorphemeTestResult] = useState<MorphemeTestResponse | null>(null);
+  const [anA, setAnA] = useState("");
+  const [anB, setAnB] = useState("");
+  const [anC, setAnC] = useState("");
+  const [analogyResult, setAnalogyResult] = useState<AnalogySolveResponse | null>(null);
+  const [blendA, setBlendA] = useState("");
+  const [blendB, setBlendB] = useState("");
+  const [blendResult, setBlendResult] = useState<CreativeBlendResponse | null>(null);
+  const [obsPresent, setObsPresent] = useState("");
+  const [obsAbsent, setObsAbsent] = useState("");
+  const [obsTarget, setObsTarget] = useState("");
+  const [abduceResult, setAbduceResult] = useState<AbduceObserveResponse | null>(null);
   const [lastQuery, setLastQuery] = useState<ProofResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -513,12 +535,178 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
     }
   };
 
+  const handleTitansTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "titans_test" }),
+      });
+      const data = (await res.json()) as TitansTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji Titans 64-turn gagal");
+      setTitansResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R32A Titans 64-Turn: Recall=${data.recall64TPct.toFixed(1)}%, Koreksi=${data.correctionOverwritePct.toFixed(1)}%, Nuansa=${data.nuanceAccPct.toFixed(1)}% (${data.usPerTurn.toFixed(2)} µs/turn)`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R32A" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAnalogyTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "analogy_test" }),
+      });
+      const data = (await res.json()) as AnalogyTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R32B analogi gagal");
+      setAnalogyTestResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R32B Analogi FHRR + DMN: Analogy=${data.analogyAccPct.toFixed(1)}%, Novelty=${data.novelBlendPct.toFixed(1)}%, Coherent=${data.coherentBlendPct.toFixed(1)}% (${data.usPerAnalogy.toFixed(2)} µs)`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R32B" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTheoryTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "theory_test" }),
+      });
+      const data = (await res.json()) as TheoryTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R32C teori Popperian gagal");
+      setTheoryTestResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R32C Teori Episodik: DAG F1=${data.causalDagF1Pct.toFixed(1)}%, Abduksi=${data.disjointAbductionPct.toFixed(1)}%, Revisi Popper=${data.popperRevisionPct.toFixed(1)}% (splits=${data.splitsTriggered})`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R32C" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMorphemeTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "morpheme_test" }),
+      });
+      const data = (await res.json()) as MorphemeTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R32D morfemik & 3-kolom gagal");
+      setMorphemeTestResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R32D Morfemik + 3-Kolom: Stem=${data.oovStemAccPct.toFixed(1)}%, Role=${data.oovRoleAccPct.toFixed(1)}%, Konsensus=${data.threeColConsensusPct.toFixed(1)}% (mono=${data.monoOccAccPct.toFixed(1)}%)`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R32D" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAnalogySolve = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!anA.trim() || !anB.trim() || !anC.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "analogy_solve", a: anA.trim(), b: anB.trim(), c: anC.trim() }),
+      });
+      const data = (await res.json()) as AnalogySolveResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Analogi gagal");
+      setAnalogyResult(data);
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menyelesaikan analogi" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreativeBlend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!blendA.trim() || !blendB.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "creative_blend", seedA: blendA.trim(), seedB: blendB.trim() }),
+      });
+      const data = (await res.json()) as CreativeBlendResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Sintesis kreatif gagal");
+      setBlendResult(data);
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan DMN blend" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAbduceObserve = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const present = obsPresent.split(",").map((s) => s.trim()).filter(Boolean);
+    const absent = obsAbsent.split(",").map((s) => s.trim()).filter(Boolean);
+    if (present.length === 0 && absent.length === 0) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "abduce_observe",
+          present,
+          absent,
+          queryTarget: obsTarget.trim(),
+        }),
+      });
+      const data = (await res.json()) as AbduceObserveResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Observasi & abduksi teori gagal");
+      setAbduceResult(data);
+      await onRefresh();
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal mencatat episode teori" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClear = async () => {
     const data = await postReason({ op: "clear_knowledge" });
     if (data) {
       setLastQuery(null);
       setKbResult(null);
-      setMsg({ kind: "ok", text: "Aturan, fakta, SDM-1024, INT8 Microcortex, Ternary, INT4 Bank, dan SelectiveSSM dikosongkan." });
+      setAbduceResult(null);
+      setAnalogyResult(null);
+      setBlendResult(null);
+      setMsg({ kind: "ok", text: "Aturan, fakta, episode teori, SDM-1024, INT8 Microcortex, Ternary, INT4 Bank, dan SelectiveSSM dikosongkan." });
     }
   };
 
@@ -529,11 +717,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Arsitektur {arch?.version ?? "LIVEBR12"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
+              Arsitektur {arch?.version ?? "LIVEBR13"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "266.278 neuron nyata"} ·{" "}
-              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "39,12 juta sinaps"} · Dense D=512 FHRR + Dendritic NMDA+DFA Conceptualizer + Thought-Cond SelSSM-2L + ALIF + INT4/INT8/Ternary/SDM.
+              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "39,12 juta sinaps"} · Titans O(1) Discourse + GNW Nuance + DMN FHRR Analogy + Episodic Popperian Theory + Morphemic + 3-Col Voting.
             </p>
           </div>
           <div className="font-mono text-xs tabular-nums text-slate-700">
@@ -1141,7 +1329,12 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 {kbResult.found ? (
                   <div>
                     <div className="flex items-center justify-between font-mono text-[11px] text-slate-600">
-                      <span className="font-semibold text-slate-900">{kbResult.key}</span>
+                      <span className="font-semibold text-slate-900">
+                        {kbResult.key}
+                        {kbResult.morphedStem ? (
+                          <span className="ml-2 font-normal text-cyan-700">[akar morfem: {kbResult.morphedStem}]</span>
+                        ) : null}
+                      </span>
                       <span>sim={kbResult.sim.toFixed(3)}</span>
                     </div>
                     <p className="mt-1 text-slate-700">{kbResult.value}</p>
@@ -1255,7 +1448,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   Broca-Wernicke (Pikiran → Kata per Kata) &amp; SelSSM-2L
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Dense D={state.brocaWernicke?.thoughtDims ?? 512} FHRR ({state.brocaWernicke?.roles ?? 8} peran kortikal, tanpa pemotongan band) · leksikon {state.brocaWernicke?.lexiconSize ?? 0} kata · LM vocab {state.brocaWernicke?.lmVocabSize ?? 0} ({state.brocaWernicke?.lmSeqsTrained ?? 0} seq) · Konseptual {state.brocaWernicke?.conceptualizerUpdates ?? 0}x (EMA {((state.brocaWernicke?.conceptualizerAccEma ?? 0) * 100).toFixed(1)}%).
+                  Dense D={state.brocaWernicke?.thoughtDims ?? 512} FHRR ({state.brocaWernicke?.roles ?? 8} peran kortikal) · leksikon {state.brocaWernicke?.lexiconSize ?? 0} kata · LM vocab {state.brocaWernicke?.lmVocabSize ?? 0} ({state.brocaWernicke?.lmSeqsTrained ?? 0} seq) · Titans {state.brocaWernicke?.titansTurns ?? 0} turn ({state.brocaWernicke?.titansSlots ?? 0}/8 slot, nuansa={state.brocaWernicke?.titansLastNuance ?? "factual"}) · Konseptual {state.brocaWernicke?.conceptualizerUpdates ?? 0}x ({((state.brocaWernicke?.conceptualizerAccEma ?? 0) * 100).toFixed(1)}%).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1427,6 +1620,280 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 )}
               </div>
             )}
+          </section>
+
+          {/* R32A-R32D Breakthroughs & Live Higher-Order Cognition */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <FlaskConical className="h-4 w-4 text-cyan-600" />
+                  Terobosan Lab R32A–R32D (Konteks Panjang, Analogi DMN, Teori Popperian, Morfemik)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Uji langsung empat terobosan kognitif skala-otak tanpa Transformer di dalam memori &lt; 90 MB.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTitansTest()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Uji R32A Titans
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAnalogyTest()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji R32B Analogi
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTheoryTest()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji R32C Teori
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleMorphemeTest()}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                >
+                  Uji R32D Morfemik
+                </button>
+              </div>
+            </div>
+
+            {(titansResult || analogyTestResult || theoryTestResult || morphemeTestResult) && (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 font-mono text-xs tabular-nums">
+                {titansResult && (
+                  <div className="rounded-md border border-cyan-200 bg-cyan-50/50 p-3">
+                    <div className="font-sans text-slate-600">R32A · Titans 64-Turn + GNW Nuance</div>
+                    <div className="mt-1 text-sm font-bold text-cyan-900">
+                      Recall {titansResult.recall64TPct.toFixed(1)}% · Koreksi {titansResult.correctionOverwritePct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Nuansa={titansResult.nuanceAccPct.toFixed(1)}% · {titansResult.usPerTurn.toFixed(2)} µs/turn · {(titansResult.stateBytes / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                )}
+                {analogyTestResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">R32B · FHRR Structure Analogy + DMN Blend</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-700">
+                      Analogi {analogyTestResult.analogyAccPct.toFixed(1)}% · Coherent {analogyTestResult.coherentBlendPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Novelty={analogyTestResult.novelBlendPct.toFixed(1)}% · {analogyTestResult.pairsTested} pairs · {analogyTestResult.usPerAnalogy.toFixed(2)} µs
+                    </div>
+                  </div>
+                )}
+                {theoryTestResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">R32C · Episodic Causal + Popperian Split</div>
+                    <div className="mt-1 text-sm font-bold text-slate-900">
+                      DAG F1 {theoryTestResult.causalDagF1Pct.toFixed(1)}% · Revisi {theoryTestResult.popperRevisionPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Disjoint Abduction={theoryTestResult.disjointAbductionPct.toFixed(1)}% · splits={theoryTestResult.splitsTriggered} · {theoryTestResult.msElapsed.toFixed(2)} ms
+                    </div>
+                  </div>
+                )}
+                {morphemeTestResult && (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50/50 p-3">
+                    <div className="font-sans text-slate-600">R32D · Indonesian Morphemic + 3-Col Voting</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-800">
+                      OOV Stem {morphemeTestResult.oovStemAccPct.toFixed(1)}% · 3-Col {morphemeTestResult.threeColConsensusPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Role={morphemeTestResult.oovRoleAccPct.toFixed(1)}% · MonoOcc={morphemeTestResult.monoOccAccPct.toFixed(1)}% · {morphemeTestResult.usPerSample.toFixed(2)} µs
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Analogy + DMN Creative Blend */}
+            <div className="mt-4 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+              <form onSubmit={handleAnalogySolve} className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                  <Compass className="h-3.5 w-3.5 text-cyan-600" />
+                  Analogi Struktural FHRR (A : B :: C : ?)
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    value={anA}
+                    onChange={(e) => setAnA(e.target.value)}
+                    placeholder="A (mis. jantung)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <input
+                    value={anB}
+                    onChange={(e) => setAnB(e.target.value)}
+                    placeholder="B (mis. darah)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <input
+                    value={anC}
+                    onChange={(e) => setAnC(e.target.value)}
+                    placeholder="C (mis. baterai)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !anA.trim() || !anB.trim() || !anC.trim()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Pecahkan Analogi
+                </button>
+                {analogyResult && (
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-xs font-mono">
+                    {analogyResult.found ? (
+                      <div>
+                        <span className="font-semibold text-cyan-800">? = {analogyResult.answer}</span>{" "}
+                        <span className="text-slate-500">
+                          (skor={analogyResult.score.toFixed(3)}, ke-2={analogyResult.runnerUp || "-"})
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-slate-500">Belum cukup relasi kausal aktif ({analogyResult.candidatesChecked} kandidat).</span>
+                    )}
+                  </div>
+                )}
+              </form>
+
+              <form onSubmit={handleCreativeBlend} className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                  <Sparkles className="h-3.5 w-3.5 text-cyan-600" />
+                  Sintesis Kreatif DMN → Salience → ECN
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    value={blendA}
+                    onChange={(e) => setBlendA(e.target.value)}
+                    placeholder="Konsep A (mis. panas)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <input
+                    value={blendB}
+                    onChange={(e) => setBlendB(e.target.value)}
+                    placeholder="Konsep B (mis. awan)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !blendA.trim() || !blendB.trim()}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                >
+                  Sintesis Ide Baru
+                </button>
+                {blendResult && (
+                  <div className="rounded border border-cyan-200 bg-cyan-50/50 p-2.5 text-xs">
+                    {blendResult.found ? (
+                      <>
+                        <div className="font-medium text-slate-900">{blendResult.synthesis}</div>
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-600">
+                          jembatan={blendResult.bridge} · nov={blendResult.novelty.toFixed(2)} · coh={blendResult.coherence.toFixed(2)}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-slate-500">Belum ada jalur kausal yang dapat dijembatani secara koheren.</span>
+                    )}
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* Live Episodic Theory Building & Popperian Falsification */}
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">
+                  Induksi Teori Episodik, Falsifikasi Popperian &amp; Abduksi Akar Masalah
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  episode={reasoning?.theoryObservations ?? 0} · split={reasoning?.theorySplits ?? 0} · hukum={reasoning?.theoryLawCount ?? 0}
+                </span>
+              </div>
+              <form onSubmit={handleAbduceObserve} className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  value={obsPresent}
+                  onChange={(e) => setObsPresent(e.target.value)}
+                  placeholder="Hadir (koma, mis. infeksi, demam)"
+                  className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none sm:col-span-4"
+                />
+                <input
+                  value={obsAbsent}
+                  onChange={(e) => setObsAbsent(e.target.value)}
+                  placeholder="Absen (opsional, mis. antipiretik)"
+                  className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none sm:col-span-4"
+                />
+                <input
+                  value={obsTarget}
+                  onChange={(e) => setObsTarget(e.target.value)}
+                  placeholder="Abduksi akibat (mis. demam)"
+                  className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none sm:col-span-2"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || (!obsPresent.trim() && !obsAbsent.trim())}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 sm:col-span-2"
+                >
+                  Amati
+                </button>
+              </form>
+
+              {abduceResult && (
+                <div className="mt-2.5 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-600">
+                    <span>
+                      obs={abduceResult.observations} · newSplits={abduceResult.newSplits} · rules={abduceResult.ruleCount}
+                    </span>
+                    {abduceResult.abduced && (
+                      <span className="font-semibold text-emerald-700">
+                        akar terabduksi: {abduceResult.abduced} ({abduceResult.abductionScore.toFixed(2)})
+                      </span>
+                    )}
+                  </div>
+                  {abduceResult.abductionNote && (
+                    <div className="mt-1 text-slate-700">
+                      {abduceResult.abductionNote}
+                      {abduceResult.abductionPath.length > 0 && ` [${abduceResult.abductionPath.join(" → ")}]`}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(reasoning?.theoryLaws?.length ?? 0) > 0 && (
+                <div className="mt-2.5 max-h-40 space-y-1 overflow-y-auto font-mono text-[11px] tabular-nums">
+                  {reasoning?.theoryLaws?.map((law, i) => (
+                    <div
+                      key={`${law.ante}-${law.cons}-${i}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50 px-2.5 py-1 text-slate-700"
+                    >
+                      <span>
+                        {law.ante} → {law.cons}
+                        {law.hasSplit && (
+                          <span className="ml-2 text-cyan-700">
+                            [split oleh {law.confounder}: +{law.condPosProb.toFixed(2)} / ¬{law.condNegProb.toFixed(2)}]
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-slate-500">
+                        conf={law.nominalConf.toFixed(2)} · n={law.support}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         </div>
       </div>

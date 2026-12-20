@@ -471,6 +471,64 @@ async function bootstrap() {
         res.json(data);
         return;
       }
+      if (
+        op === "titans_test" ||
+        op === "analogy_test" ||
+        op === "theory_test" ||
+        op === "morpheme_test"
+      ) {
+        const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      if (op === "analogy_solve") {
+        const a = typeof req.body?.a === "string" ? req.body.a.trim().slice(0, 80) : "";
+        const b = typeof req.body?.b === "string" ? req.body.b.trim().slice(0, 80) : "";
+        const c = typeof req.body?.c === "string" ? req.body.c.trim().slice(0, 80) : "";
+        if (!a || !b || !c) {
+          res.status(400).json({ ok: false, error: "Isi A, B, dan C untuk analogi (A : B :: C : ?)." });
+          return;
+        }
+        const data = await bridge.send({ cmd: "reason_op", op, a, b, c });
+        res.json(data);
+        return;
+      }
+      if (op === "creative_blend") {
+        const seedA = typeof req.body?.seedA === "string" ? req.body.seedA.trim().slice(0, 80) : "";
+        const seedB = typeof req.body?.seedB === "string" ? req.body.seedB.trim().slice(0, 80) : "";
+        if (!seedA || !seedB) {
+          res.status(400).json({ ok: false, error: "Isi dua konsep pemicu (seedA & seedB) untuk sintesis kreatif." });
+          return;
+        }
+        const data = await bridge.send({ cmd: "reason_op", op, seedA, seedB });
+        res.json(data);
+        return;
+      }
+      if (op === "abduce_observe") {
+        const present = Array.isArray(req.body?.present)
+          ? req.body.present
+              .filter((x: unknown): x is string => typeof x === "string")
+              .map((s: string) => s.trim().slice(0, 64))
+              .filter(Boolean)
+              .slice(0, 16)
+          : [];
+        const absent = Array.isArray(req.body?.absent)
+          ? req.body.absent
+              .filter((x: unknown): x is string => typeof x === "string")
+              .map((s: string) => s.trim().slice(0, 64))
+              .filter(Boolean)
+              .slice(0, 16)
+          : [];
+        const queryTarget =
+          typeof req.body?.queryTarget === "string" ? req.body.queryTarget.trim().slice(0, 64) : "";
+        if (present.length === 0 && absent.length === 0) {
+          res.status(400).json({ ok: false, error: "Isi minimal satu observasi hadir (present) atau absen (absent)." });
+          return;
+        }
+        const data = await bridge.send({ cmd: "reason_op", op, present, absent, queryTarget });
+        res.json(data);
+        return;
+      }
       if (op === "clear_knowledge") {
         const data = await bridge.send({ cmd: "reason_op", op });
         res.json(data);

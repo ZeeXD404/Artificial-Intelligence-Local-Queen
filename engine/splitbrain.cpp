@@ -190,6 +190,34 @@ static bool json_get_bool(const string& req, const string& key, bool def = false
     return def;
 }
 
+static vector<string> json_get_str_array(const string& req, const string& key) {
+    vector<string> out;
+    string pat = "\"" + key + "\"";
+    size_t p = req.find(pat);
+    if (p == string::npos) return out;
+    p = req.find('[', p + pat.size());
+    if (p == string::npos) return out;
+    p++;
+    while (p < req.size()) {
+        while (p < req.size() && (isspace((unsigned char)req[p]) || req[p] == ',')) p++;
+        if (p >= req.size() || req[p] == ']') break;
+        if (req[p] == '"') {
+            p++;
+            string item;
+            while (p < req.size()) {
+                char c = req[p++];
+                if (c == '"') break;
+                if (c == '\\' && p < req.size()) { item.push_back(req[p++]); }
+                else item.push_back(c);
+            }
+            if (!item.empty()) out.push_back(move(item));
+        } else {
+            p++;
+        }
+    }
+    return out;
+}
+
 // ============================================================================
 // 1. CONTINUOUS 64-DIM MULTIMODAL 2D PHYSICS UMWELT
 // ============================================================================
@@ -596,8 +624,292 @@ struct SparseDeltaMemory {
 };
 
 // ============================================================================
-// 2B. DELIBERATIVE SYSTEM-2 MULTI-HOP RULE GRAPH & CONTRADICTION CHECKER
+// 2B. DELIBERATIVE SYSTEM-2 MULTI-HOP RULE GRAPH, ABDUCTION & POPPERIAN THEORY
 // ============================================================================
+struct AbductiveTheoryEngine {
+    static constexpr int MAX_P = 48;
+    static constexpr int MAX_EP = 256;
+
+    struct EpRec {
+        uint64_t val_mask = 0;
+        uint64_t obs_mask = 0;
+        uint8_t step_order[MAX_P]{};
+    };
+
+    struct RuleTheory {
+        double alpha = 1.0, beta = 1.0;
+        int fwd_hits = 0;
+        int split_cond = -1;
+        double cp_a = 1.0, cp_b = 1.0; // A & C -> B
+        double cn_a = 1.0, cn_b = 1.0; // A & !C -> B
+        bool falsified_split = false;
+
+        double conf() const { return alpha / (alpha + beta); }
+        double nominal_conf() const {
+            return falsified_split ? (cn_a / (cn_a + cn_b)) : conf();
+        }
+        double exception_conf() const {
+            return falsified_split ? (cp_a / (cp_a + cp_b)) : conf();
+        }
+    };
+
+    struct DiscoveredLaw {
+        string ante;
+        string cons;
+        double nominalConf = 0.0;
+        int support = 0;
+        bool hasSplit = false;
+        string confounder;
+        double condPosProb = 0.0;
+        double condNegProb = 0.0;
+    };
+
+    vector<string> pred_names;
+    unordered_map<string, int> pred_id;
+    vector<EpRec> episodes;
+    vector<RuleTheory> table; // [MAX_P * MAX_P]
+    uint64_t total_observations = 0;
+    uint64_t total_splits = 0;
+
+    AbductiveTheoryEngine() { clear(); }
+
+    void clear() {
+        pred_names.clear();
+        pred_id.clear();
+        episodes.clear();
+        table.assign((size_t)MAX_P * MAX_P, RuleTheory{});
+        total_observations = 0;
+        total_splits = 0;
+    }
+
+    size_t mem_bytes() const {
+        return episodes.size() * sizeof(EpRec) + table.size() * sizeof(RuleTheory);
+    }
+
+    static string norm_tok(const string& raw) {
+        string o;
+        o.reserve(raw.size());
+        for (unsigned char ch : raw) {
+            if (isalnum(ch) || ch == '_' || ch == '-') o.push_back((char)tolower(ch));
+        }
+        return o;
+    }
+
+    int ensure_pred(const string& raw) {
+        string s = norm_tok(raw);
+        if (s.empty()) return -1;
+        auto it = pred_id.find(s);
+        if (it != pred_id.end()) return it->second;
+        if ((int)pred_names.size() >= MAX_P) return -1;
+        int id = (int)pred_names.size();
+        pred_names.push_back(s);
+        pred_id[s] = id;
+        return id;
+    }
+
+    int find_pred(const string& raw) const {
+        string s = norm_tok(raw);
+        auto it = pred_id.find(s);
+        return (it != pred_id.end()) ? it->second : -1;
+    }
+
+    vector<DiscoveredLaw> extract_laws() const {
+        vector<DiscoveredLaw> out;
+        int N = (int)pred_names.size();
+        if (N < 2 || episodes.empty()) return out;
+
+        double marg[MAX_P]{}, obs_n[MAX_P]{};
+        for (const auto& ep : episodes) {
+            for (int i = 0; i < N; ++i) {
+                if ((ep.obs_mask >> i) & 1ULL) {
+                    obs_n[i] += 1.0;
+                    if ((ep.val_mask >> i) & 1ULL) marg[i] += 1.0;
+                }
+            }
+        }
+        for (int i = 0; i < N; ++i) marg[i] /= max(1.0, obs_n[i]);
+
+        bool cand[MAX_P][MAX_P]{};
+        for (int a = 0; a < N; ++a) {
+            for (int b = 0; b < N; ++b) {
+                if (a == b) continue;
+                const auto& r = table[(size_t)a * MAX_P + b];
+                double p_ab = r.nominal_conf();
+                double sup = (r.alpha + r.beta - 2.0);
+                cand[a][b] = (sup >= 4.0 && r.fwd_hits >= 2 && p_ab >= 0.70 && (p_ab - marg[b]) >= 0.18);
+            }
+        }
+        // D-Separation / Occam transitive reduction
+        for (int a = 0; a < N; ++a) {
+            for (int b = 0; b < N; ++b) {
+                if (!cand[a][b]) continue;
+                for (int m = 0; m < N; ++m) {
+                    if (m != a && m != b && cand[a][m] && cand[m][b]) cand[a][b] = false;
+                }
+            }
+        }
+        for (int a = 0; a < N; ++a) {
+            for (int b = 0; b < N; ++b) {
+                if (!cand[a][b]) continue;
+                const auto& r = table[(size_t)a * MAX_P + b];
+                DiscoveredLaw dl;
+                dl.ante = pred_names[a];
+                dl.cons = pred_names[b];
+                dl.nominalConf = r.nominal_conf();
+                dl.support = (int)lround(r.alpha + r.beta - 2.0);
+                dl.hasSplit = (r.falsified_split && r.split_cond >= 0 && r.split_cond < N);
+                if (dl.hasSplit) {
+                    dl.confounder = pred_names[r.split_cond];
+                    dl.condPosProb = r.cp_a / (r.cp_a + r.cp_b);
+                    dl.condNegProb = r.cn_a / (r.cn_a + r.cn_b);
+                }
+                out.push_back(move(dl));
+            }
+        }
+        return out;
+    }
+
+    int observe_episode(const vector<string>& present_seq, const vector<string>& absent_list) {
+        EpRec ep;
+        memset(ep.step_order, 255, sizeof(ep.step_order));
+        uint8_t step = 0;
+        for (const auto& raw : present_seq) {
+            int id = ensure_pred(raw);
+            if (id < 0) continue;
+            ep.obs_mask |= (1ULL << id);
+            ep.val_mask |= (1ULL << id);
+            if (ep.step_order[id] == 255) ep.step_order[id] = step++;
+        }
+        for (const auto& raw : absent_list) {
+            int id = ensure_pred(raw);
+            if (id < 0) continue;
+            ep.obs_mask |= (1ULL << id);
+            ep.val_mask &= ~(1ULL << id);
+        }
+        if (episodes.size() >= MAX_EP) episodes.erase(episodes.begin());
+        episodes.push_back(ep);
+        total_observations++;
+
+        int N = (int)pred_names.size();
+        int new_splits = 0;
+        for (int a = 0; a < N; ++a) {
+            if (!((ep.obs_mask >> a) & 1ULL) || !((ep.val_mask >> a) & 1ULL)) continue;
+            for (int b = 0; b < N; ++b) {
+                if (a == b || !((ep.obs_mask >> b) & 1ULL)) continue;
+                bool b_on = ((ep.val_mask >> b) & 1ULL) != 0;
+                if (b_on && ep.step_order[b] < ep.step_order[a]) continue;
+                auto& r = table[(size_t)a * MAX_P + b];
+                if (b_on) {
+                    r.alpha += 1.0;
+                    if (ep.step_order[a] < ep.step_order[b]) r.fwd_hits++;
+                } else {
+                    r.beta += 1.0;
+                }
+                if (r.falsified_split && r.split_cond >= 0 && ((ep.obs_mask >> r.split_cond) & 1ULL)) {
+                    bool c_on = ((ep.val_mask >> r.split_cond) & 1ULL) != 0;
+                    if (c_on) { if (b_on) r.cp_a += 1.0; else r.cp_b += 1.0; }
+                    else { if (b_on) r.cn_a += 1.0; else r.cn_b += 1.0; }
+                } else {
+                    double sup = r.alpha + r.beta - 2.0;
+                    if (!r.falsified_split && sup >= 6.0 && r.alpha >= 4.0 && r.beta >= 3.0) {
+                        int best_c = -1; double best_gain = 0.25;
+                        for (int c = 0; c < N; ++c) {
+                            if (c == a || c == b) continue;
+                            double pa1 = 1.0, pb1 = 1.0, pa0 = 1.0, pb0 = 1.0;
+                            for (const auto& h : episodes) {
+                                if (!((h.obs_mask >> a) & 1ULL) || !((h.obs_mask >> b) & 1ULL) || !((h.obs_mask >> c) & 1ULL)) continue;
+                                if (!((h.val_mask >> a) & 1ULL)) continue;
+                                bool hb = ((h.val_mask >> b) & 1ULL) != 0;
+                                bool hc = ((h.val_mask >> c) & 1ULL) != 0;
+                                if (hc) { if (hb) pa1 += 1.0; else pb1 += 1.0; }
+                                else { if (hb) pa0 += 1.0; else pb0 += 1.0; }
+                            }
+                            if (pa1 + pb1 < 3.0 || pa0 + pb0 < 3.0) continue;
+                            double gain = fabs((pa0 / (pa0 + pb0)) - (pa1 / (pa1 + pb1)));
+                            if (gain > best_gain) { best_gain = gain; best_c = c; }
+                        }
+                        if (best_c >= 0) {
+                            r.falsified_split = true;
+                            r.split_cond = best_c;
+                            r.cp_a = r.cp_b = r.cn_a = r.cn_b = 1.0;
+                            for (const auto& h : episodes) {
+                                if (!((h.obs_mask >> a) & 1ULL) || !((h.obs_mask >> b) & 1ULL) || !((h.obs_mask >> best_c) & 1ULL)) continue;
+                                if (!((h.val_mask >> a) & 1ULL)) continue;
+                                bool hb = ((h.val_mask >> b) & 1ULL) != 0;
+                                bool hc = ((h.val_mask >> best_c) & 1ULL) != 0;
+                                if (hc) { if (hb) r.cp_a += 1.0; else r.cp_b += 1.0; }
+                                else { if (hb) r.cn_a += 1.0; else r.cn_b += 1.0; }
+                            }
+                            total_splits++;
+                            new_splits++;
+                        }
+                    }
+                }
+            }
+        }
+        return new_splits;
+    }
+
+    bool abduce_root(const string& effect_raw, vector<string>& chain_out, double* score_out = nullptr, string* note_out = nullptr) const {
+        chain_out.clear();
+        int eff = find_pred(effect_raw);
+        if (eff < 0) return false;
+        int N = (int)pred_names.size();
+        double best_sc = 0.0;
+        vector<int> best_path;
+        string best_note;
+        for (int r = 0; r < N; ++r) {
+            if (r == eff) continue;
+            const auto& d1 = table[(size_t)r * MAX_P + eff];
+            if (d1.fwd_hits >= 2 && d1.nominal_conf() >= 0.70) {
+                double sc = d1.nominal_conf() * 0.88;
+                if (sc > best_sc) {
+                    best_sc = sc;
+                    best_path = {r, eff};
+                    best_note = d1.falsified_split ? ("tanpa " + pred_names[d1.split_cond]) : "langsung";
+                }
+            }
+            for (int m = 0; m < N; ++m) {
+                if (m == r || m == eff) continue;
+                const auto& e1 = table[(size_t)r * MAX_P + m];
+                const auto& e2 = table[(size_t)m * MAX_P + eff];
+                if (e1.fwd_hits >= 2 && e2.fwd_hits >= 2 && e1.nominal_conf() >= 0.70 && e2.nominal_conf() >= 0.70) {
+                    double sc = e1.nominal_conf() * e2.nominal_conf();
+                    if (sc > best_sc) {
+                        best_sc = sc;
+                        best_path = {r, m, eff};
+                        best_note = "abduksi-2-hop";
+                    }
+                }
+            }
+        }
+        if (best_path.empty()) return false;
+        for (int idx : best_path) chain_out.push_back(pred_names[idx]);
+        if (score_out) *score_out = best_sc;
+        if (note_out) *note_out = best_note;
+        return true;
+    }
+
+    bool predict_conditioned(const string& ante_raw, const string& cons_raw, const vector<string>& active_ctx,
+                             double* prob_out, string* note_out) const {
+        int a = find_pred(ante_raw), b = find_pred(cons_raw);
+        if (a < 0 || b < 0) return false;
+        const auto& r = table[(size_t)a * MAX_P + b];
+        if (r.alpha + r.beta <= 2.5) return false;
+        if (r.falsified_split && r.split_cond >= 0 && r.split_cond < (int)pred_names.size()) {
+            const string& cond = pred_names[r.split_cond];
+            bool has_c = false;
+            for (const auto& t : active_ctx) if (norm_tok(t) == cond) { has_c = true; break; }
+            if (prob_out) *prob_out = has_c ? r.exception_conf() : r.nominal_conf();
+            if (note_out) *note_out = has_c ? ("pengecualian aktif: " + cond) : ("kondisi normal: bukan " + cond);
+        } else {
+            if (prob_out) *prob_out = r.conf();
+            if (note_out) *note_out = "hukum kausal umum";
+        }
+        return true;
+    }
+};
+
 struct DeliberativeReasoner {
     struct RuleEdge {
         string to;
@@ -623,6 +935,7 @@ struct DeliberativeReasoner {
 
     unordered_map<string, vector<RuleEdge>> rules;
     unordered_map<string, bool> facts;
+    AbductiveTheoryEngine theory;
     string anaphora_last = "";
     ProofResult last_proof;
 
@@ -646,8 +959,16 @@ struct DeliberativeReasoner {
     void clear() {
         rules.clear();
         facts.clear();
+        theory.clear();
         anaphora_last.clear();
         last_proof = ProofResult{};
+    }
+
+    void sync_discovered_theories() {
+        auto laws = theory.extract_laws();
+        for (const auto& dl : laws) {
+            teach_rule(dl.ante, dl.cons, dl.nominalConf < 0.5, max(0.05, min(1.0, dl.nominalConf)));
+        }
     }
 
     int rule_count() const {
@@ -1402,13 +1723,14 @@ struct Int4KnowledgeBank {
 };
 
 // ============================================================================
-// 2B-2. BROCA-WERNICKE THOUGHT-TO-SPEECH CORE & THOUGHT-CONDITIONED SSM (LIVEBR12)
-//       Grounded in R30-R31 lab breakthroughs (ZERO hardcoded word templates!):
-//       - Dense Distributed FHRR Thought Superposition (D=512, 256 unitary complex phasors, NO band slicing!)
-//       - Learned Dendritic NMDA + DFA NeuralConceptualizer (Z1/Z2/neuromods -> abstract concept roles)
+// 2B-2. BROCA-WERNICKE THOUGHT-TO-SPEECH CORE & TITANS GNW WORKSPACE (LIVEBR13)
+//       Grounded in R30-R32 lab breakthroughs (ZERO hardcoded word templates!):
+//       - Dense Distributed FHRR Thought Superposition (D=512, 256 unitary complex phasors)
+//       - Titans Surprise-Gated Momentum + Delta Rule + GNW Pragmatic Nuance Workspace (R32A)
+//       - Learned Dendritic NMDA + DFA NeuralConceptualizer (R31A-v3)
+//       - Indonesian Morphemic Compositional Encoder (R32D: meN-/di-/ber-/ter-/peN-/-kan/-an)
 //       - Open-World Calibrated Wernicke Intent Classifier + Epistemic Abstention Gate (100% OOD)
-//       - Successive Interference Cancellation (SIC) + Wernicke Efference-Copy Self-Monitor (0% SilentHalluc)
-//       - Thought-Conditioned 2L Residual SelectiveSSM LM + ALIF Lexical Refractory Inhibition (0% RepLoop)
+//       - Successive Interference Cancellation (SIC) + Wernicke Self-Monitor + SelSSM-2L + ALIF
 // ============================================================================
 struct BrocaWernickeCore {
     static constexpr int R = 8;      // 0=CERT, 1=AGENT, 2=MOD, 3=ACT, 4=OBJ, 5=LOC, 6=CONN, 7=CAUSE
@@ -1446,7 +1768,61 @@ struct BrocaWernickeCore {
         return w;
     }
 
-    // Typo-resilient dense distributed D=512 morphological phasor vector (L2-normalized)
+    // R32D: Indonesian Morphemic Decomposition with Root-Boundary Protection
+    struct MorphDecomp {
+        string prefix;
+        string stem;
+        string suffix;
+        int voice_role = 0; // 0=bare, 1=active(meN-), 2=passive(di-), 3=intrans(ber-), 4=state(ter-), 5=nominal(peN-/-an)
+    };
+
+    static MorphDecomp decompose_indonesian(const string& raw, const unordered_set<string>* known_stems = nullptr) {
+        string w;
+        for (unsigned char ch : raw) if (isalnum(ch) || ch == '_') w.push_back((char)tolower(ch));
+        MorphDecomp m{"", w, "", 0};
+        if (w.size() <= 3) return m;
+        if (known_stems && known_stems->count(w)) return m;
+        string s = w;
+        auto starts = [&](const string& p) { return s.size() > p.size() + 2 && s.rfind(p, 0) == 0; };
+        auto ends = [&](const string& suf) { return s.size() > suf.size() + 2 && s.compare(s.size() - suf.size(), suf.size(), suf) == 0; };
+        auto pick_stem = [&](const string& stripped, const char* nasal_restore) -> string {
+            if (known_stems) {
+                if (known_stems->count(stripped)) return stripped;
+                if (nasal_restore && known_stems->count(string(nasal_restore) + stripped)) {
+                    return string(nasal_restore) + stripped;
+                }
+            }
+            return stripped;
+        };
+
+        if (ends("kan")) { m.suffix = "kan"; s = s.substr(0, s.size() - 3); }
+        else if (ends("an")) { m.suffix = "an"; s = s.substr(0, s.size() - 2); }
+        else if (ends("nya")) { m.suffix = "nya"; s = s.substr(0, s.size() - 3); }
+
+        if (!known_stems || !known_stems->count(s)) {
+            if (starts("meng"))      { m.prefix = "meN"; m.voice_role = 1; s = pick_stem(s.substr(4), "k"); }
+            else if (starts("meny")) { m.prefix = "meN"; m.voice_role = 1; s = pick_stem(s.substr(4), "s"); }
+            else if (starts("mem"))  { m.prefix = "meN"; m.voice_role = 1; s = pick_stem(s.substr(3), "p"); }
+            else if (starts("men"))  { m.prefix = "meN"; m.voice_role = 1; s = pick_stem(s.substr(3), "t"); }
+            else if (starts("me"))   { m.prefix = "meN"; m.voice_role = 1; s = s.substr(2); }
+            else if (starts("di"))   { m.prefix = "di";  m.voice_role = 2; s = s.substr(2); }
+            else if (starts("ber"))  { m.prefix = "ber"; m.voice_role = 3; s = s.substr(3); }
+            else if (starts("ter"))  { m.prefix = "ter"; m.voice_role = 4; s = s.substr(3); }
+            else if (starts("peng")) { m.prefix = "peN"; m.voice_role = 5; s = pick_stem(s.substr(4), "k"); }
+            else if (starts("peny")) { m.prefix = "peN"; m.voice_role = 5; s = pick_stem(s.substr(4), "s"); }
+            else if (starts("pem"))  { m.prefix = "peN"; m.voice_role = 5; s = pick_stem(s.substr(3), "p"); }
+            else if (starts("pen"))  { m.prefix = "peN"; m.voice_role = 5; s = pick_stem(s.substr(3), "t"); }
+            else if (starts("pel") && (!known_stems || !known_stems->count(s.substr(2)))) {
+                m.prefix = "peN"; m.voice_role = 5; s = s.substr(3);
+            }
+            else if (starts("pe"))   { m.prefix = "peN"; m.voice_role = 5; s = s.substr(2); }
+        }
+        if (m.voice_role == 0 && m.suffix == "an") m.voice_role = 5;
+        m.stem = s;
+        return m;
+    }
+
+    // Typo-resilient + Morphemic Compositional dense D=512 phasor vector (L2-normalized)
     static void morph_embed(const string& word, float* out, int dim = D) {
         fill(out, out + dim, 0.0f);
         string w = normalize_word_dup(word);
@@ -1465,6 +1841,10 @@ struct BrocaWernickeCore {
         add_basis("W:" + w, 1.3f);
         for (size_t i = 0; i + 2 <= p.size(); ++i) add_basis("2:" + p.substr(i, 2), 0.7f);
         for (size_t i = 0; i + 3 <= p.size(); ++i) add_basis("3:" + p.substr(i, 3), 1.0f);
+        auto md = decompose_indonesian(w);
+        if (!md.stem.empty() && md.stem != w) add_basis("STEM:" + md.stem, 0.55f);
+        if (!md.prefix.empty()) add_basis("PFX:" + md.prefix, 0.25f);
+        if (!md.suffix.empty()) add_basis("SFX:" + md.suffix, 0.20f);
         float n2 = 0.0f;
         for (int d = 0; d < dim; ++d) n2 += out[d] * out[d];
         float inv = 1.0f / sqrtf(max(1e-8f, n2));
@@ -1795,6 +2175,246 @@ struct BrocaWernickeCore {
         int repairs = 0;
         bool abstained = false;
     };
+    // ------------------------------------------------------------------------
+    // R32A: Titans Surprise-Gated Momentum + Delta Fast-Weights + GNW Nuance
+    //       Maintains entity states, negations, hypotheticals & corrections across 64+ turns in O(1) RAM!
+    // ------------------------------------------------------------------------
+    struct TitansDiscourseWorkspace {
+        static constexpr int MD = 32;
+        static constexpr int MAX_SLOTS = 8;
+
+        struct Slot {
+            string entity;
+            string attribute;
+            string nuance = "factual"; // factual | negated | hypothetical | uncertain
+            uint64_t turn = 0;
+            float salience = 0.0f;
+            float key[MD]{};
+        };
+
+        vector<float> M; // [MD * MD] fast-weight associative memory
+        vector<float> S; // [MD * MD] surprise-gated momentum
+        vector<Slot> slots;
+        uint64_t total_turns = 0;
+        string last_nuance = "factual";
+        float last_surprise = 0.0f;
+
+        TitansDiscourseWorkspace() { reset(); }
+
+        void reset() {
+            M.assign((size_t)MD * MD, 0.0f);
+            S.assign((size_t)MD * MD, 0.0f);
+            slots.clear();
+            total_turns = 0;
+            last_nuance = "factual";
+            last_surprise = 0.0f;
+        }
+
+        size_t mem_bytes() const {
+            size_t b = (M.size() + S.size()) * sizeof(float);
+            for (const auto& sl : slots) b += sizeof(Slot) + sl.entity.size() + sl.attribute.size() + sl.nuance.size();
+            return b;
+        }
+
+        int active_slot_count() const { return (int)slots.size(); }
+
+        static void encode_vec(const string& tok, float out[MD]) {
+            fill(out, out + MD, 0.0f);
+            if (tok.empty()) return;
+            uint32_t h1 = fnv32("t:" + tok);
+            for (int k = 0; k < 8; ++k) {
+                uint32_t hk = h1 ^ (uint32_t)(k * 2654435761u);
+                out[hk % MD] += (hk & 0x100u) ? 1.0f : -1.0f;
+            }
+            float n2 = 0.0f;
+            for (int i = 0; i < MD; ++i) n2 += out[i] * out[i];
+            float inv = 1.0f / sqrtf(max(1e-8f, n2));
+            for (int i = 0; i < MD; ++i) out[i] *= inv;
+        }
+
+        static string detect_nuance(const vector<string>& toks, bool& is_correction) {
+            is_correction = false;
+            bool has_hyp = false, has_neg = false, has_unc = false;
+            for (const auto& t : toks) {
+                if (t == "ternyata" || t == "koreksi" || t == "ralat" || t == "sebenarnya") is_correction = true;
+                if (t == "seandainya" || t == "andaikan" || t == "misalkan" || t == "misalnya" || t == "umpama") has_hyp = true;
+                if (t == "tidak" || t == "bukan" || t == "belum" || t == "jangan" || t == "tanpa") has_neg = true;
+                if (t == "mungkin" || t == "ragu" || t == "sepertinya" || t == "entah" || t == "kurang") has_unc = true;
+            }
+            if (has_hyp) return "hypothetical";
+            if (has_neg) return "negated";
+            if (has_unc) return "uncertain";
+            return "factual";
+        }
+
+        static bool is_stop_or_nuance(const string& t) {
+            static const unordered_set<string> sw = {
+                "yang","dan","atau","di","ke","dari","pada","untuk","dengan","adalah","itu","ini",
+                "tersebut","tadi","saya","aku","kamu","dia","kita","mereka","sekarang","nanti",
+                "seandainya","andaikan","misalkan","misalnya","umpama","tidak","bukan","belum",
+                "jangan","tanpa","mungkin","ragu","sepertinya","entah","kurang","ternyata",
+                "koreksi","ralat","sebenarnya","menjadi","jadi","masih","sudah","akan","sedang",
+                "bisa","dapat","kalau","jika","bila","karena","sebab","maka","apa","bagaimana",
+                "mengapa","kenapa","siapa","ingat","status","tentang","coba","tolong","sebutkan",
+                "kondisi","apakah","halo","hai","oke","baik","ya","hmm"
+            };
+            return t.size() <= 1 || sw.count(t) > 0;
+        }
+
+        void observe_turn(const string& text) {
+            auto toks = tokenize_id(text);
+            if (toks.empty()) return;
+            total_turns++;
+            bool is_corr = false;
+            string nuance = detect_nuance(toks, is_corr);
+            last_nuance = nuance;
+
+            // Skip overwriting entity slots on pure questions unless they assert a binding
+            bool is_question = false;
+            bool is_assertion = (is_corr || nuance != "factual");
+            for (const auto& t : toks) {
+                if (t == "apa" || t == "apakah" || t == "bagaimana" || t == "mengapa" || t == "kenapa" || t == "ingat") {
+                    is_question = true;
+                }
+                if (t == "adalah" || t == "menjadi" || t == "merupakan" || t == "berstatus" || t == "kondisinya") {
+                    is_assertion = true;
+                }
+            }
+
+            vector<string> content;
+            for (const auto& t : toks) if (!is_stop_or_nuance(t)) content.push_back(t);
+            if (content.size() < 2 && is_question) return;
+            if (content.empty()) return;
+
+            string ent = content[0];
+            string attr = (content.size() >= 2) ? content.back() : content[0];
+            if (content.size() >= 3 && nuance == "factual" && is_assertion) attr = content.back();
+
+            float k[MD], v[MD], pred[MD]{};
+            encode_vec(ent, k);
+            encode_vec(nuance + ":" + attr, v);
+            for (int r = 0; r < MD; ++r) {
+                float s = 0.0f;
+                for (int c = 0; c < MD; ++c) s += M[(size_t)r * MD + c] * k[c];
+                pred[r] = s;
+            }
+            float err2 = 0.0f;
+            float err[MD];
+            for (int r = 0; r < MD; ++r) {
+                err[r] = v[r] - pred[r];
+                err2 += err[r] * err[r];
+            }
+            float surprise = sqrtf(err2);
+            last_surprise = surprise;
+
+            // Titans surprise-gated delta rule: strong overwrite on corrections/assertions, tiny passive drift on casual chatter
+            float alpha = (is_corr || nuance == "negated") ? 0.88f
+                        : (is_question ? 0.03f
+                        : (is_assertion ? min(0.65f, 0.30f + 0.18f * surprise) : 0.04f));
+            float eta = 0.55f, theta = 0.65f;
+            for (int r = 0; r < MD; ++r) {
+                for (int c = 0; c < MD; ++c) {
+                    size_t idx = (size_t)r * MD + c;
+                    float g = err[r] * k[c];
+                    S[idx] = eta * S[idx] + theta * g;
+                    M[idx] = max(-2.0f, min(2.0f, (1.0f - alpha * 0.15f) * M[idx] + alpha * S[idx]));
+                }
+            }
+
+            if (is_question && !is_corr) return;
+
+            int found_idx = -1;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (slots[i].entity == ent) { found_idx = (int)i; break; }
+            }
+            // GNW Salience Gate: casual chatter without relational/nuance commitment only updates existing slots or free slots
+            if (!is_assertion && found_idx < 0 && (int)slots.size() >= MAX_SLOTS) return;
+
+            for (auto& sl : slots) sl.salience *= (is_assertion ? 0.985f : 0.995f);
+            float sal = is_corr ? 1.65f : (nuance != "factual" ? 1.40f : (is_assertion ? 1.20f : 0.35f));
+            if (found_idx >= 0) {
+                slots[found_idx].attribute = attr;
+                slots[found_idx].nuance = nuance;
+                slots[found_idx].turn = total_turns;
+                slots[found_idx].salience = is_corr ? sal : max(slots[found_idx].salience, sal);
+                copy(k, k + MD, slots[found_idx].key);
+            } else {
+                Slot ns;
+                ns.entity = ent;
+                ns.attribute = attr;
+                ns.nuance = nuance;
+                ns.turn = total_turns;
+                ns.salience = sal;
+                copy(k, k + MD, ns.key);
+                if ((int)slots.size() < MAX_SLOTS) slots.push_back(move(ns));
+                else {
+                    auto min_it = min_element(slots.begin(), slots.end(), [](const Slot& a, const Slot& b) {
+                        return a.salience < b.salience;
+                    });
+                    if (sal >= min_it->salience) *min_it = move(ns);
+                }
+            }
+        }
+
+        struct RecallResult {
+            bool found = false;
+            string entity;
+            string attribute;
+            string nuance;
+            float confidence = 0.0f;
+            uint64_t turn = 0;
+        };
+
+        RecallResult recall_context(const string& query) const {
+            RecallResult res;
+            if (slots.empty()) return res;
+            auto toks = tokenize_id(query);
+            int best_idx = -1;
+            float best_score = 0.0f;
+
+            for (size_t i = 0; i < slots.size(); ++i) {
+                const auto& sl = slots[i];
+                float sc = 0.0f;
+                for (const auto& t : toks) {
+                    if (t == sl.entity) sc += 1.0f;
+                    else if (sl.attribute.find(t) != string::npos && t.size() >= 3) sc += 0.45f;
+                }
+                if (sc <= 0.0f) {
+                    // Check Titans fast-weight resonance against query tokens
+                    for (const auto& t : toks) {
+                        if (is_stop_or_nuance(t)) continue;
+                        float qk[MD], pred[MD]{}, vk[MD];
+                        encode_vec(t, qk);
+                        encode_vec(sl.nuance + ":" + sl.attribute, vk);
+                        for (int r = 0; r < MD; ++r) {
+                            float s = 0.0f;
+                            for (int c = 0; c < MD; ++c) s += M[(size_t)r * MD + c] * qk[c];
+                            pred[r] = s;
+                        }
+                        float dot = 0.0f, pn2 = 0.0f;
+                        for (int r = 0; r < MD; ++r) { dot += pred[r] * vk[r]; pn2 += pred[r] * pred[r]; }
+                        float cos_v = (pn2 > 1e-6f) ? (dot / sqrtf(pn2)) : 0.0f;
+                        if (cos_v > 0.55f && sl.entity == t) sc = max(sc, cos_v);
+                    }
+                }
+                if (sc > best_score) {
+                    best_score = sc;
+                    best_idx = (int)i;
+                }
+            }
+            if (best_idx >= 0 && best_score >= 0.45f) {
+                res.found = true;
+                res.entity = slots[best_idx].entity;
+                res.attribute = slots[best_idx].attribute;
+                res.nuance = slots[best_idx].nuance;
+                res.confidence = min(1.0f, best_score);
+                res.turn = slots[best_idx].turn;
+            }
+            return res;
+        }
+    };
+    TitansDiscourseWorkspace titans;
+
     UtteranceTrace last_trace;
     uint64_t total_utterances = 0;
     uint64_t total_repairs = 0;
@@ -1807,6 +2427,7 @@ struct BrocaWernickeCore {
         W_syn.assign((size_t)ACT_N * FEAT, 0.0f);
         total_utterances = 0; total_repairs = 0; total_abstains = 0;
         last_trace = {}; last_lm_next = ""; last_topic = "";
+        titans.reset();
 
         // Init Dense FHRR unitary role phasors (D=512 -> 256 complex pairs)
         {
@@ -2048,7 +2669,7 @@ struct BrocaWernickeCore {
         }
     }
 
-    // Wernicke Parser: typo-resilient Indonesian sentence -> 512-dim Dense FHRR Thought Vector
+    // Wernicke Parser: typo-resilient + Indonesian morphemic fallback -> 512-dim Dense FHRR Thought Vector
     float parse_to_thought(const string& text, float* c_out, int* matched_out = nullptr) const {
         fill(c_out, c_out + D, 0.0f);
         auto toks = tokenize_id(text);
@@ -2064,6 +2685,17 @@ struct BrocaWernickeCore {
                 float dot = 0.0f;
                 for (int d = 0; d < D; ++d) dot += emb[d] * v[d];
                 if (dot > best_sim) { best_sim = dot; best_w = w; }
+            }
+            if (best_sim <= 0.62f) {
+                // R32D Morphemic root fallback for unseen Indonesian inflections
+                auto md = decompose_indonesian(tok);
+                if (!md.stem.empty() && md.stem != tok) {
+                    auto sit = wid.find(md.stem);
+                    if (sit != wid.end()) {
+                        best_w = sit->second;
+                        best_sim = 0.78f;
+                    }
+                }
             }
             if (best_w >= 0 && best_sim > 0.62f) {
                 for (int r = 0; r < R; ++r) {
@@ -2473,15 +3105,16 @@ struct BrocaWernickeCore {
         return gen;
     }
 
-    size_t lm_neurons() const { return (size_t)LM_LAYERS * LM_H + LM_MAX_V + NeuralConceptualizer::HD + NeuralConceptualizer::TOT_C + OpenWorldIntentNet::NC; }
+    size_t lm_neurons() const { return (size_t)LM_LAYERS * LM_H + LM_MAX_V + NeuralConceptualizer::HD + NeuralConceptualizer::TOT_C + OpenWorldIntentNet::NC + TitansDiscourseWorkspace::MD; }
     size_t lm_synapses() const {
         size_t s = lm_emb.size() + lm_wout.size() + lm_bout.size() + lm_wth.size() + W_syn.size()
-                 + conceptualizer.Wd1.size() + conceptualizer.Wd2.size() + conceptualizer.Wread.size() + intent_net.W.size();
+                 + conceptualizer.Wd1.size() + conceptualizer.Wd2.size() + conceptualizer.Wread.size() + intent_net.W.size()
+                 + titans.M.size();
         for (int li = 0; li < LM_LAYERS; ++li) s += lm_wx[li].size() + lm_wg[li].size() + lm_u[li].size();
         return s;
     }
     size_t mem_bytes() const {
-        size_t b = (vecs.size() + R_vec.size() + W_syn.size() + intent_net.W.size()) * sizeof(float) + role_hint.size() + conceptualizer.mem_bytes();
+        size_t b = (vecs.size() + R_vec.size() + W_syn.size() + intent_net.W.size()) * sizeof(float) + role_hint.size() + conceptualizer.mem_bytes() + titans.mem_bytes();
         b += (lm_emb.size() + lm_wout.size() + lm_bout.size() + lm_wth.size()) * sizeof(float);
         for (int li = 0; li < LM_LAYERS; ++li)
             b += (lm_wx[li].size() + lm_wg[li].size() + lm_u[li].size() + lm_b[li].size() + lm_bg[li].size() + lm_base_a[li].size()) * sizeof(float);
@@ -2557,6 +3190,313 @@ struct CorticalBrain {
     SelectiveSSM ssm;
     BrocaWernickeCore bw_core;
     DeliberativeReasoner reasoner;
+
+    // ------------------------------------------------------------------------
+    // R32B: Unitary Complex FHRR Analogizer + DMN/Salience/ECN Creative Blender
+    // ------------------------------------------------------------------------
+    struct DMNCreativeAnalogizer {
+        static constexpr int HD = 256; // 256 unitary complex phasor pairs (512 real dims)
+
+        static uint32_t fnv32(const string& s) {
+            uint32_t h = 2166136261u;
+            for (unsigned char c : s) { h ^= c; h *= 16777619u; }
+            return h;
+        }
+
+        static void unit_phasor(const string& key, vector<float>& re, vector<float>& im) {
+            re.resize(HD); im.resize(HD);
+            uint32_t h = fnv32("fhrr:" + key);
+            double sc = 1.0 / sqrt((double)HD);
+            for (int k = 0; k < HD; ++k) {
+                uint64_t z = ((uint64_t)h << 32) ^ (uint64_t)k * 0x9e3779b97f4a7c15ULL;
+                z ^= z >> 30; z *= 0xbf58476d1ce4e5b9ULL; z ^= z >> 27;
+                double ang = ((double)(z & 0xFFFFFFULL) / (double)0x1000000ULL) * 6.28318530718;
+                re[k] = (float)(cos(ang) * sc);
+                im[k] = (float)(sin(ang) * sc);
+            }
+        }
+
+        static void normalize_unit(vector<float>& re, vector<float>& im) {
+            double sc = 1.0 / sqrt((double)HD);
+            for (int k = 0; k < HD; ++k) {
+                double mag = sqrt((double)re[k] * re[k] + (double)im[k] * im[k]);
+                if (mag > 1e-8) {
+                    re[k] = (float)(re[k] / mag * sc);
+                    im[k] = (float)(im[k] / mag * sc);
+                } else {
+                    re[k] = (float)sc;
+                    im[k] = 0.0f;
+                }
+            }
+        }
+
+        static string find_component_anchor(const string& tok, const DeliberativeReasoner& rsn,
+                                            const vector<AbductiveTheoryEngine::DiscoveredLaw>& laws) {
+            // Find deterministic connected-component root in causal graph so A->B and C->D map cleanly across domains
+            unordered_map<string, vector<string>> adj;
+            for (const auto& kv : rsn.rules) {
+                for (const auto& ed : kv.second) {
+                    adj[kv.first].push_back(ed.to);
+                    adj[ed.to].push_back(kv.first);
+                }
+            }
+            for (const auto& lw : laws) {
+                adj[lw.ante].push_back(lw.cons);
+                adj[lw.cons].push_back(lw.ante);
+            }
+            if (!adj.count(tok)) return tok;
+            string best = tok;
+            unordered_set<string> vis{tok};
+            vector<string> q{tok};
+            for (size_t qi = 0; qi < q.size(); ++qi) {
+                for (const auto& nb : adj[q[qi]]) {
+                    if (!vis.count(nb)) {
+                        vis.insert(nb);
+                        q.push_back(nb);
+                        if (nb < best) best = nb;
+                    }
+                }
+            }
+            return best;
+        }
+
+        static void build_concept_phasor(const string& tok, const DeliberativeReasoner& rsn,
+                                         const vector<AbductiveTheoryEngine::DiscoveredLaw>& laws,
+                                         vector<float>& re, vector<float>& im) {
+            string nt = DeliberativeReasoner::norm_tok(tok);
+            re.assign(HD, 0.0f); im.assign(HD, 0.0f);
+            bool has_struct = false;
+            string anchor = find_component_anchor(nt, rsn, laws);
+
+            auto add_role_val = [&](const string& rname, const string& vname, float wt) {
+                vector<float> rr, ri, vr, vi;
+                unit_phasor("role:" + rname, rr, ri);
+                unit_phasor("dom:" + vname, vr, vi);
+                double sc = sqrt((double)HD) * wt;
+                for (int k = 0; k < HD; ++k) {
+                    re[k] += (float)((rr[k] * vr[k] - ri[k] * vi[k]) * sc);
+                    im[k] += (float)((rr[k] * vi[k] + ri[k] * vr[k]) * sc);
+                }
+                has_struct = true;
+            };
+
+            auto it = rsn.rules.find(nt);
+            bool is_src = (it != rsn.rules.end() && !it->second.empty());
+            bool is_dst = false;
+            bool is_neg = false;
+            if (is_src) {
+                for (const auto& ed : it->second) if (ed.negated) is_neg = true;
+            }
+            for (const auto& kv : rsn.rules) {
+                for (const auto& ed : kv.second) {
+                    if (ed.to == nt) { is_dst = true; if (ed.negated) is_neg = true; }
+                }
+            }
+            for (const auto& lw : laws) {
+                if (lw.ante == nt) is_src = true;
+                if (lw.cons == nt) is_dst = true;
+            }
+            if (is_src && is_dst) add_role_val("pos:mediator", anchor, 1.0f);
+            else if (is_src) add_role_val(is_neg ? "pos:inhibitor" : "pos:cause", anchor, 1.0f);
+            else if (is_dst) add_role_val(is_neg ? "pos:inhibited" : "pos:effect", anchor, 1.0f);
+
+            if (!has_struct) {
+                auto md = BrocaWernickeCore::decompose_indonesian(nt);
+                add_role_val("morph_pfx:" + (md.prefix.empty() ? string("bare") : md.prefix),
+                             md.stem.empty() ? nt : md.stem, 0.9f);
+            }
+            normalize_unit(re, im);
+        }
+
+        static float sim_phasor(const vector<float>& ar, const vector<float>& ai,
+                                const vector<float>& br, const vector<float>& bi) {
+            double dot = 0.0;
+            for (int k = 0; k < HD; ++k) dot += (double)ar[k] * br[k] + (double)ai[k] * bi[k];
+            return (float)dot;
+        }
+
+        struct AnalogyResult {
+            bool ok = false;
+            string answer;
+            float score = 0.0f;
+            float runner_up = 0.0f;
+            int candidates_checked = 0;
+        };
+
+        AnalogyResult analogy_solve(const string& a, const string& b, const string& c,
+                                    const DeliberativeReasoner& rsn, const vector<string>& extra_vocab) const {
+            AnalogyResult res;
+            string na = DeliberativeReasoner::norm_tok(a);
+            string nb = DeliberativeReasoner::norm_tok(b);
+            string nc = DeliberativeReasoner::norm_tok(c);
+            if (na.empty() || nb.empty() || nc.empty()) return res;
+
+            auto laws = rsn.theory.extract_laws();
+            vector<float> ar, ai, br, bi, cr, ci;
+            build_concept_phasor(na, rsn, laws, ar, ai);
+            build_concept_phasor(nb, rsn, laws, br, bi);
+            build_concept_phasor(nc, rsn, laws, cr, ci);
+
+            // T = B * conj(A); Q = T * C
+            double sc = sqrt((double)HD);
+            vector<float> tr(HD), ti(HD), qr(HD), qi(HD);
+            for (int k = 0; k < HD; ++k) {
+                tr[k] = (float)((br[k] * ar[k] + bi[k] * ai[k]) * sc);
+                ti[k] = (float)((bi[k] * ar[k] - br[k] * ai[k]) * sc);
+                qr[k] = (float)((tr[k] * cr[k] - ti[k] * ci[k]) * sc);
+                qi[k] = (float)((tr[k] * ci[k] + ti[k] * cr[k]) * sc);
+            }
+            normalize_unit(qr, qi);
+
+            unordered_set<string> seen;
+            vector<string> cands;
+            auto add_c = [&](const string& s) {
+                string ns = DeliberativeReasoner::norm_tok(s);
+                if (ns.size() <= 1 || ns == na || ns == nb || ns == nc || seen.count(ns)) return;
+                seen.insert(ns);
+                cands.push_back(ns);
+            };
+            for (const auto& kv : rsn.rules) {
+                add_c(kv.first);
+                for (const auto& ed : kv.second) add_c(ed.to);
+            }
+            for (const auto& nm : rsn.theory.pred_names) add_c(nm);
+            for (const auto& w : extra_vocab) add_c(w);
+
+            float best = -1e9f, second = -1e9f;
+            string best_w;
+            for (const auto& cand : cands) {
+                vector<float> dr, di;
+                build_concept_phasor(cand, rsn, laws, dr, di);
+                float sim = sim_phasor(qr, qi, dr, di);
+                if (sim > best) { second = best; best = sim; best_w = cand; }
+                else if (sim > second) { second = sim; }
+            }
+            res.candidates_checked = (int)cands.size();
+            if (!best_w.empty()) {
+                res.ok = true;
+                res.answer = best_w;
+                res.score = best;
+                res.runner_up = (second > -1e8f) ? second : 0.0f;
+            }
+            return res;
+        }
+
+        struct BlendResult {
+            bool ok = false;
+            string synthesis;
+            string bridge;
+            float novelty = 0.0f;
+            float coherence = 0.0f;
+            int candidates_explored = 0;
+        };
+
+        // DMN Divergent -> Salience Filter -> ECN Causal + Analogical Coherence Synthesis
+        BlendResult creative_blend(const string& seed_a, const string& seed_b,
+                                   const DeliberativeReasoner& rsn, const vector<string>& extra_vocab) const {
+            BlendResult out;
+            string na = DeliberativeReasoner::norm_tok(seed_a);
+            string nb = DeliberativeReasoner::norm_tok(seed_b);
+            if (na.empty() || nb.empty()) return out;
+
+            auto laws = rsn.theory.extract_laws();
+            vector<float> ar, ai, br, bi, mr(HD), mi(HD);
+            build_concept_phasor(na, rsn, laws, ar, ai);
+            build_concept_phasor(nb, rsn, laws, br, bi);
+            for (int k = 0; k < HD; ++k) {
+                mr[k] = 0.5f * (ar[k] + br[k]);
+                mi[k] = 0.5f * (ai[k] + bi[k]);
+            }
+            normalize_unit(mr, mi);
+
+            auto role_of = [&](const string& tok) -> int {
+                bool s = false, d = false;
+                auto it = rsn.rules.find(tok);
+                if (it != rsn.rules.end() && !it->second.empty()) s = true;
+                for (const auto& kv : rsn.rules) for (const auto& ed : kv.second) if (ed.to == tok) d = true;
+                for (const auto& lw : laws) { if (lw.ante == tok) s = true; if (lw.cons == tok) d = true; }
+                if (s && d) return 2; // mediator
+                if (s) return 1;      // cause
+                if (d) return 3;      // effect
+                return 0;
+            };
+            int ra = role_of(na), rb = role_of(nb);
+
+            unordered_set<string> pool_set;
+            vector<string> pool;
+            auto push_p = [&](const string& s) {
+                string ns = DeliberativeReasoner::norm_tok(s);
+                if (ns.size() <= 1 || ns == na || ns == nb || pool_set.count(ns)) return;
+                pool_set.insert(ns);
+                pool.push_back(ns);
+            };
+            auto it_a = rsn.rules.find(na);
+            if (it_a != rsn.rules.end()) for (const auto& ed : it_a->second) push_p(ed.to);
+            auto it_b = rsn.rules.find(nb);
+            if (it_b != rsn.rules.end()) for (const auto& ed : it_b->second) push_p(ed.to);
+            for (const auto& kv : rsn.rules) {
+                push_p(kv.first);
+                for (const auto& ed : kv.second) push_p(ed.to);
+            }
+            for (const auto& w : extra_vocab) {
+                if (pool.size() >= 192) break;
+                push_p(w);
+            }
+            out.candidates_explored = (int)pool.size();
+
+            float best_score = -1e9f;
+            string best_br = "sintesis_" + na + "_" + nb;
+            float best_nov = 0.5f, best_coh = 0.5f;
+
+            for (const auto& cand : pool) {
+                vector<float> cr, ci;
+                build_concept_phasor(cand, rsn, laws, cr, ci);
+                float sim_a = sim_phasor(cr, ci, ar, ai);
+                float sim_b = sim_phasor(cr, ci, br, bi);
+                float sim_m = sim_phasor(cr, ci, mr, mi);
+                float nov = 1.0f - max(fabsf(sim_a), fabsf(sim_b));
+
+                bool touch_a = false, touch_b = false;
+                if (it_a != rsn.rules.end()) for (const auto& ed : it_a->second) if (ed.to == cand) touch_a = true;
+                if (it_b != rsn.rules.end()) for (const auto& ed : it_b->second) if (ed.to == cand) touch_b = true;
+                auto it_c = rsn.rules.find(cand);
+                if (it_c != rsn.rules.end()) {
+                    for (const auto& ed : it_c->second) {
+                        if (ed.to == na) touch_a = true;
+                        if (ed.to == nb) touch_b = true;
+                    }
+                }
+                for (const auto& lw : laws) {
+                    if ((lw.ante == na && lw.cons == cand) || (lw.ante == cand && lw.cons == na)) touch_a = true;
+                    if ((lw.ante == nb && lw.cons == cand) || (lw.ante == cand && lw.cons == nb)) touch_b = true;
+                }
+                float causal_bridge = (touch_a && touch_b) ? 1.0f : ((touch_a || touch_b) ? 0.55f : 0.0f);
+                int rc = role_of(cand);
+                float struct_align = ((rc != 0) && (rc == ra || rc == rb || rc == 2)) ? 0.35f : 0.0f;
+                float coh = max(0.0f, min(1.0f, 0.30f * max(0.0f, sim_m) + 0.55f * causal_bridge + 0.35f * struct_align));
+                float total = 0.35f * nov + 0.65f * coh + 0.10f * sim_m;
+                if (total > best_score) {
+                    best_score = total;
+                    best_br = cand;
+                    best_nov = max(0.0f, min(1.0f, nov));
+                    best_coh = coh;
+                }
+            }
+
+            out.ok = true;
+            out.bridge = best_br;
+            out.novelty = best_nov;
+            out.coherence = best_coh;
+            out.synthesis = na + " + " + nb + " -> " + best_br;
+            return out;
+        }
+    };
+    DMNCreativeAnalogizer analogizer;
+
+    // R32D: Live Thousand-Brains 3-Column Cortical Consensus Metrics
+    double tb_agreement = 1.0;
+    double tb_consensus_conf = 0.0;
+
     int amygdala_mode = 1; // 0=off, 1=NE-gated (R25/R29 ablation), 2=always-on
     int last_beam_pruned = 0;
     int last_plan_depth = PLAN_DEPTH;
@@ -2898,6 +3838,8 @@ struct CorticalBrain {
         active_td_fwd = 0.0;
         active_recalled_causal.clear();
         last_caregiver_input.clear();
+        tb_agreement = 1.0;
+        tb_consensus_conf = 0.0;
     }
 
     // Dual-Stream Semantic Projection: crisp Z1 + Visual What/Where + Interoceptive + Multimodal Olfaction/Acoustic streams
@@ -3693,6 +4635,76 @@ struct CorticalBrain {
         double v_pre = 0.0;
         for (int j = 0; j < Z1_DIM; ++j) v_pre += W_val[j] * z_pre[j];
 
+        // R32D: Thousand-Brains 3-Column Softmax-Margin Consensus Voting across Vision / Olfaction / Acoustic
+        {
+            auto eval_col = [&](int start_i, int end_i, const double* W_col, int w_offset, double col_e) {
+                double z_col[Z1_DIM]{};
+                for (int j = 0; j < Z1_DIM; ++j) {
+                    double s = 0.0;
+                    for (int i = start_i; i < end_i; ++i) {
+                        s += W_col[(i - w_offset) * Z1_DIM + j] * s_obs[i];
+                    }
+                    z_col[j] = tanh(s * (col_e > 0.02 ? 0.35 : 0.05));
+                }
+                double logits[A_DIM]{}, mx = -1e18;
+                for (int a = 0; a < A_DIM; ++a) {
+                    double v = 0.0;
+                    for (int j = 0; j < Z1_DIM; ++j) v += (W_pol[a * Z1_DIM + j] + W_q[a * Z1_DIM + j]) * z_col[j];
+                    logits[a] = v;
+                    if (v > mx) mx = v;
+                }
+                double p[A_DIM]{}, sm = 0.0;
+                for (int a = 0; a < A_DIM; ++a) { p[a] = exp(max(-20.0, min(20.0, logits[a] - mx))); sm += p[a]; }
+                double p1 = 0.0, p2 = 0.0; int b1 = 0;
+                for (int a = 0; a < A_DIM; ++a) {
+                    double pr = p[a] / max(1e-12, sm);
+                    if (pr > p1) { p2 = p1; p1 = pr; b1 = a; }
+                    else if (pr > p2) { p2 = pr; }
+                }
+                double margin = max(0.05, p1 - p2);
+                return pair<int, double>{b1, margin * (col_e > 0.02 ? 1.0 : 0.15)};
+            };
+            auto v_vis = eval_col(0, 32, W_vis.data(), 0, last_vis_energy);
+            auto v_olf = eval_col(40, 48, W_olf.data(), 40, last_olf_energy);
+            double z_acu[Z1_DIM]{};
+            for (int j = 0; j < Z1_DIM; ++j) {
+                double s = 0.0;
+                for (int i = 0; i < 24; ++i) {
+                    int sidx = (i < 8) ? (32 + i) : (40 + i);
+                    s += W_acu[i * Z1_DIM + j] * s_obs[sidx];
+                }
+                z_acu[j] = tanh(s * (last_acu_energy > 0.02 ? 0.35 : 0.05));
+            }
+            double alog[A_DIM]{}, amx = -1e18;
+            for (int a = 0; a < A_DIM; ++a) {
+                double v = 0.0;
+                for (int j = 0; j < Z1_DIM; ++j) v += (W_pol[a * Z1_DIM + j] + W_q[a * Z1_DIM + j]) * z_acu[j];
+                alog[a] = v; if (v > amx) amx = v;
+            }
+            double ap[A_DIM]{}, acu_sm = 0.0;
+            for (int a = 0; a < A_DIM; ++a) { ap[a] = exp(max(-20.0, min(20.0, alog[a] - amx))); acu_sm += ap[a]; }
+            double ap1 = 0.0, ap2 = 0.0; int ab1 = 0;
+            for (int a = 0; a < A_DIM; ++a) {
+                double pr = ap[a] / max(1e-12, acu_sm);
+                if (pr > ap1) { ap2 = ap1; ap1 = pr; ab1 = a; }
+                else if (pr > ap2) { ap2 = pr; }
+            }
+            pair<int, double> v_acu{ab1, max(0.05, ap1 - ap2) * (last_acu_energy > 0.02 ? 1.0 : 0.15)};
+
+            double votes[A_DIM]{};
+            votes[v_vis.first] += v_vis.second;
+            votes[v_olf.first] += v_olf.second;
+            votes[v_acu.first] += v_acu.second;
+            int win_a = 0; double w_sum = 0.0;
+            for (int a = 0; a < A_DIM; ++a) {
+                w_sum += votes[a];
+                if (votes[a] > votes[win_a]) win_a = a;
+            }
+            int agree = (v_vis.first == win_a ? 1 : 0) + (v_olf.first == win_a ? 1 : 0) + (v_acu.first == win_a ? 1 : 0);
+            tb_agreement = agree / 3.0;
+            tb_consensus_conf = (w_sum > 1e-9) ? (votes[win_a] / w_sum) : 0.33;
+        }
+
         int action = select_action(s_obs, false, sym_gain);
         last_action = action;
         z_prev_for_cb = z_pre;
@@ -4415,7 +5427,7 @@ struct CorticalBrain {
         string tmp_path = path + ".tmp";
         ofstream f(tmp_path, ios::binary);
         if (!f) return false;
-        const char magic[8] = {'L','I','V','E','B','R','1','2'};
+        const char magic[8] = {'L','I','V','E','B','R','1','3'};
         f.write(magic, 8);
         auto wr_str = [&](const string& s) {
             uint32_t sz = (uint32_t)s.size();
@@ -4645,6 +5657,50 @@ struct CorticalBrain {
         f.write((char*)&bw_core.total_utterances, sizeof(bw_core.total_utterances));
         f.write((char*)&bw_core.total_repairs, sizeof(bw_core.total_repairs));
         f.write((char*)&bw_core.total_abstains, sizeof(bw_core.total_abstains));
+        // LIVEBR13: Persist TitansDiscourseWorkspace + AbductiveTheoryEngine + Thousand-Brains consensus
+        f.write((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
+        wr_str(bw_core.titans.last_nuance);
+        f.write((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
+        f.write((char*)bw_core.titans.M.data(), (streamsize)bw_core.titans.M.size() * sizeof(float));
+        f.write((char*)bw_core.titans.S.data(), (streamsize)bw_core.titans.S.size() * sizeof(float));
+        uint32_t ts_n = (uint32_t)bw_core.titans.slots.size();
+        f.write((char*)&ts_n, sizeof(ts_n));
+        for (const auto& sl : bw_core.titans.slots) {
+            wr_str(sl.entity);
+            wr_str(sl.attribute);
+            wr_str(sl.nuance);
+            f.write((char*)&sl.turn, sizeof(sl.turn));
+            f.write((char*)&sl.salience, sizeof(sl.salience));
+            f.write((char*)sl.key, sizeof(sl.key));
+        }
+        f.write((char*)&reasoner.theory.total_observations, sizeof(reasoner.theory.total_observations));
+        f.write((char*)&reasoner.theory.total_splits, sizeof(reasoner.theory.total_splits));
+        uint32_t tp_n = (uint32_t)reasoner.theory.pred_names.size();
+        f.write((char*)&tp_n, sizeof(tp_n));
+        for (const auto& pn : reasoner.theory.pred_names) wr_str(pn);
+        uint32_t te_n = (uint32_t)reasoner.theory.episodes.size();
+        f.write((char*)&te_n, sizeof(te_n));
+        for (const auto& ep : reasoner.theory.episodes) {
+            f.write((char*)&ep.val_mask, sizeof(ep.val_mask));
+            f.write((char*)&ep.obs_mask, sizeof(ep.obs_mask));
+            f.write((char*)ep.step_order, sizeof(ep.step_order));
+        }
+        uint32_t tt_n = (uint32_t)reasoner.theory.table.size();
+        f.write((char*)&tt_n, sizeof(tt_n));
+        for (const auto& rt : reasoner.theory.table) {
+            f.write((char*)&rt.alpha, sizeof(rt.alpha));
+            f.write((char*)&rt.beta, sizeof(rt.beta));
+            f.write((char*)&rt.fwd_hits, sizeof(rt.fwd_hits));
+            f.write((char*)&rt.split_cond, sizeof(rt.split_cond));
+            f.write((char*)&rt.cp_a, sizeof(rt.cp_a));
+            f.write((char*)&rt.cp_b, sizeof(rt.cp_b));
+            f.write((char*)&rt.cn_a, sizeof(rt.cn_a));
+            f.write((char*)&rt.cn_b, sizeof(rt.cn_b));
+            uint8_t fs = rt.falsified_split ? 1 : 0;
+            f.write((char*)&fs, sizeof(fs));
+        }
+        f.write((char*)&tb_agreement, sizeof(tb_agreement));
+        f.write((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
         f.flush();
         bool ok_wr = f.good();
         f.close();
@@ -4700,10 +5756,11 @@ struct CorticalBrain {
         if (!f) return false;
         char magic[8]{};
         f.read(magic, 8);
+        bool is_v13 = (memcmp(magic, "LIVEBR13", 8) == 0);
         bool is_v12 = (memcmp(magic, "LIVEBR12", 8) == 0);
         bool is_v11 = (memcmp(magic, "LIVEBR11", 8) == 0);
         bool is_v10 = (memcmp(magic, "LIVEBR10", 8) == 0);
-        if (!is_v12 && !is_v11 && !is_v10) return false;
+        if (!is_v13 && !is_v12 && !is_v11 && !is_v10) return false;
         auto rd_str = [&](string& s, uint32_t mx = 1024) -> bool {
             uint32_t sz = 0;
             if (!f.read((char*)&sz, sizeof(sz)) || sz > mx) return false;
@@ -4920,7 +5977,7 @@ struct CorticalBrain {
             if (!rd_str(int4_bank.keys[i], 256)) return false;
             if (!rd_str(int4_bank.vals[i], 1024)) return false;
         }
-        if (is_v12) {
+        if (is_v13 || is_v12) {
             uint32_t bw_v = 0;
             if (!f.read((char*)&bw_v, sizeof(bw_v)) || bw_v > 16384) return false;
             bw_core.words.clear(); bw_core.vecs.clear(); bw_core.role_hint.clear(); bw_core.wid.clear();
@@ -4968,8 +6025,68 @@ struct CorticalBrain {
             f.read((char*)&bw_core.total_utterances, sizeof(bw_core.total_utterances));
             f.read((char*)&bw_core.total_repairs, sizeof(bw_core.total_repairs));
             f.read((char*)&bw_core.total_abstains, sizeof(bw_core.total_abstains));
+
+            if (is_v13) {
+                f.read((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
+                if (!rd_str(bw_core.titans.last_nuance, 64)) return false;
+                f.read((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
+                if (!f.read((char*)bw_core.titans.M.data(), (streamsize)bw_core.titans.M.size() * sizeof(float))) return false;
+                if (!f.read((char*)bw_core.titans.S.data(), (streamsize)bw_core.titans.S.size() * sizeof(float))) return false;
+                uint32_t ts_n = 0;
+                if (!f.read((char*)&ts_n, sizeof(ts_n)) || ts_n > (uint32_t)BrocaWernickeCore::TitansDiscourseWorkspace::MAX_SLOTS) return false;
+                bw_core.titans.slots.resize(ts_n);
+                for (uint32_t i = 0; i < ts_n; ++i) {
+                    auto& sl = bw_core.titans.slots[i];
+                    if (!rd_str(sl.entity, 128) || !rd_str(sl.attribute, 128) || !rd_str(sl.nuance, 64)) return false;
+                    f.read((char*)&sl.turn, sizeof(sl.turn));
+                    f.read((char*)&sl.salience, sizeof(sl.salience));
+                    if (!f.read((char*)sl.key, sizeof(sl.key))) return false;
+                }
+                reasoner.theory.clear();
+                f.read((char*)&reasoner.theory.total_observations, sizeof(reasoner.theory.total_observations));
+                f.read((char*)&reasoner.theory.total_splits, sizeof(reasoner.theory.total_splits));
+                uint32_t tp_n = 0;
+                if (!f.read((char*)&tp_n, sizeof(tp_n)) || tp_n > (uint32_t)AbductiveTheoryEngine::MAX_P) return false;
+                reasoner.theory.pred_names.resize(tp_n);
+                for (uint32_t i = 0; i < tp_n; ++i) {
+                    if (!rd_str(reasoner.theory.pred_names[i], 128)) return false;
+                    reasoner.theory.pred_id[reasoner.theory.pred_names[i]] = (int)i;
+                }
+                uint32_t te_n = 0;
+                if (!f.read((char*)&te_n, sizeof(te_n)) || te_n > (uint32_t)AbductiveTheoryEngine::MAX_EP) return false;
+                reasoner.theory.episodes.resize(te_n);
+                for (uint32_t i = 0; i < te_n; ++i) {
+                    auto& ep = reasoner.theory.episodes[i];
+                    f.read((char*)&ep.val_mask, sizeof(ep.val_mask));
+                    f.read((char*)&ep.obs_mask, sizeof(ep.obs_mask));
+                    f.read((char*)ep.step_order, sizeof(ep.step_order));
+                }
+                uint32_t tt_n = 0;
+                if (!f.read((char*)&tt_n, sizeof(tt_n)) || tt_n != (uint32_t)(AbductiveTheoryEngine::MAX_P * AbductiveTheoryEngine::MAX_P)) return false;
+                for (uint32_t i = 0; i < tt_n; ++i) {
+                    auto& rt = reasoner.theory.table[i];
+                    f.read((char*)&rt.alpha, sizeof(rt.alpha));
+                    f.read((char*)&rt.beta, sizeof(rt.beta));
+                    f.read((char*)&rt.fwd_hits, sizeof(rt.fwd_hits));
+                    f.read((char*)&rt.split_cond, sizeof(rt.split_cond));
+                    f.read((char*)&rt.cp_a, sizeof(rt.cp_a));
+                    f.read((char*)&rt.cp_b, sizeof(rt.cp_b));
+                    f.read((char*)&rt.cn_a, sizeof(rt.cn_a));
+                    f.read((char*)&rt.cn_b, sizeof(rt.cn_b));
+                    uint8_t fs = 0;
+                    f.read((char*)&fs, sizeof(fs));
+                    rt.falsified_split = (fs != 0);
+                }
+                f.read((char*)&tb_agreement, sizeof(tb_agreement));
+                f.read((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
+            } else {
+                bw_core.titans.reset();
+                reasoner.theory.clear();
+                tb_agreement = 1.0;
+                tb_consensus_conf = 0.0;
+            }
         } else if (is_v11) {
-            // Upgrade v11 smoothly while re-seeding v12 ThoughtCond_SelSSM + Dense FHRR + Conceptualizer!
+            // Upgrade v11 smoothly while re-seeding v12/v13 ThoughtCond_SelSSM + Dense FHRR + Conceptualizer!
             uint32_t bw_v = 0;
             if (!f.read((char*)&bw_v, sizeof(bw_v)) || bw_v > 16384) return false;
             bw_core.reset();
@@ -4980,7 +6097,7 @@ struct CorticalBrain {
             }
             vector<uint8_t> old_rh(bw_v);
             if (bw_v && !f.read((char*)old_rh.data(), (streamsize)bw_v)) return false;
-            // Skip v11 W_syn, read v11 LM vocab so OOV words transfer into v12!
+            // Skip v11 W_syn, read v11 LM vocab so OOV words transfer into v13!
             vector<float> old_syn(BrocaWernickeCore::ACT_N * BrocaWernickeCore::FEAT);
             if (!f.read((char*)old_syn.data(), (streamsize)old_syn.size() * sizeof(float))) return false;
             uint32_t lm_v = 0;
@@ -4996,8 +6113,14 @@ struct CorticalBrain {
             for (size_t di = 0; di < int4_bank.keys.size() && di < 32; ++di) {
                 bw_core.lm_train_text(int4_bank.keys[di] + " adalah " + int4_bank.vals[di], 3, 0.022f);
             }
+            reasoner.theory.clear();
+            tb_agreement = 1.0;
+            tb_consensus_conf = 0.0;
         } else {
             bw_core.reset();
+            reasoner.theory.clear();
+            tb_agreement = 1.0;
+            tb_consensus_conf = 0.0;
         }
         if (!f.good()) return false;
 
@@ -5135,6 +6258,8 @@ struct LivingDaemon {
             << ",\"trnMean\":" << brain.last_trn_mean
             << ",\"trnMax\":" << brain.last_trn_max
             << ",\"amygdalaThreat\":" << brain.last_amyg_threat
+            << ",\"tbAgreement\":" << brain.tb_agreement
+            << ",\"tbConsensusConf\":" << brain.tb_consensus_conf
             << "}"
             << ",\"multimodal\":{"
             << "\"visionEnergy\":" << brain.last_vis_energy
@@ -5268,6 +6393,7 @@ struct LivingDaemon {
                          + brain.int4_bank.mem_bytes()
                          + brain.ssm.mem_bytes()
                          + brain.bw_core.mem_bytes()
+                         + brain.reasoner.theory.mem_bytes()
                          + brain.W_hz.size() * sizeof(double)
                          + brain.hippo.size() * 2 * CorticalBrain::Z1_DIM * sizeof(double)
                          + brain.W_purk.size() * sizeof(double)
@@ -5293,8 +6419,9 @@ struct LivingDaemon {
                               + brain.int4_bank.synapse_count()
                               + brain.bw_core.lm_synapses();
         const auto& lp = brain.reasoner.last_proof;
+        auto discovered_laws = brain.reasoner.theory.extract_laws();
         out << "],\"architecture\":{"
-            << "\"version\":\"LIVEBR12\""
+            << "\"version\":\"LIVEBR13\""
             << ",\"simdArch\":\"" << simd_arch_name() << "\""
             << ",\"amygdalaMode\":" << brain.amygdala_mode
             << ",\"z1Dim\":" << CorticalBrain::Z1_DIM
@@ -5360,6 +6487,10 @@ struct LivingDaemon {
             << ",\"lmBytes\":" << brain.bw_core.mem_bytes()
             << ",\"conceptualizerUpdates\":" << brain.bw_core.conceptualizer.updates
             << ",\"conceptualizerAccEma\":" << brain.bw_core.conceptualizer.acc_ema
+            << ",\"titansTurns\":" << brain.bw_core.titans.total_turns
+            << ",\"titansSlots\":" << brain.bw_core.titans.active_slot_count()
+            << ",\"titansLastNuance\":\"" << json_escape(brain.bw_core.titans.last_nuance) << "\""
+            << ",\"titansSurprise\":" << brain.bw_core.titans.last_surprise
             << ",\"lastIntent\":\"" << json_escape(brain.bw_core.last_trace.intent) << "\""
             << ",\"lastTopic\":\"" << json_escape(brain.bw_core.last_topic) << "\""
             << ",\"totalUtterances\":" << brain.bw_core.total_utterances
@@ -5384,7 +6515,23 @@ struct LivingDaemon {
             << "\"ruleCount\":" << brain.reasoner.rule_count()
             << ",\"factCount\":" << brain.reasoner.facts.size()
             << ",\"anaphoraRef\":\"" << json_escape(brain.reasoner.anaphora_last) << "\""
-            << ",\"rules\":[";
+            << ",\"theoryObservations\":" << brain.reasoner.theory.total_observations
+            << ",\"theorySplits\":" << brain.reasoner.theory.total_splits
+            << ",\"theoryLawCount\":" << discovered_laws.size()
+            << ",\"theoryLaws\":[";
+        for (size_t i = 0; i < discovered_laws.size() && i < 24; ++i) {
+            if (i) out << ",";
+            const auto& dl = discovered_laws[i];
+            out << "{\"ante\":\"" << json_escape(dl.ante) << "\""
+                << ",\"cons\":\"" << json_escape(dl.cons) << "\""
+                << ",\"nominalConf\":" << dl.nominalConf
+                << ",\"support\":" << dl.support
+                << ",\"hasSplit\":" << (dl.hasSplit ? "true" : "false")
+                << ",\"confounder\":\"" << json_escape(dl.confounder) << "\""
+                << ",\"condPosProb\":" << dl.condPosProb
+                << ",\"condNegProb\":" << dl.condNegProb << "}";
+        }
+        out << "],\"rules\":[";
         int r_emitted = 0;
         for (const auto& kv : brain.reasoner.rules) {
             for (const auto& re : kv.second) {
@@ -5429,7 +6576,7 @@ struct LivingDaemon {
         return out.str();
     }
 
-    // Unified Wernicke -> Conceptualizer/INT4/Reasoner -> Distributed FHRR + ThoughtCond SelSSM + ALIF
+    // Unified Wernicke -> Titans GNW/DMN/Abductive/INT4/Reasoner -> Distributed FHRR + ThoughtCond SelSSM + ALIF
     BrocaWernickeCore::UtteranceTrace run_think_speak_locked(const string& prompt, double reward_sig = 0.0,
                                                               string* kb_k_out = nullptr, string* kb_v_out = nullptr,
                                                               float* kb_sim_out = nullptr, int* matched_out = nullptr) {
@@ -5442,10 +6589,22 @@ struct LivingDaemon {
         float pconf = prompt.empty() ? 0.0f : brain.bw_core.parse_to_thought(prompt, c_thought, &matched);
         if (matched_out) *matched_out = matched;
 
+        auto ptoks = prompt.empty() ? vector<string>{} : BrocaWernickeCore::tokenize_id(prompt);
+        bool has_discourse_cue = false, has_analogy_cue = false, has_blend_cue = false, has_why_cue = false;
+        for (const auto& t : ptoks) {
+            if (t == "ternyata" || t == "seandainya" || t == "andaikan" || t == "misalkan" ||
+                t == "bukan" || t == "tidak" || t == "ingat" || t == "tadi" || t == "apa" || t == "bagaimana")
+                has_discourse_cue = true;
+            if (t == "analogi" || t == "ibarat" || t == "sebanding") has_analogy_cue = true;
+            if (t == "bayangkan" || t == "kreatif" || t == "gabungkan" || t == "sintesis" || t == "ciptakan")
+                has_blend_cue = true;
+            if (t == "mengapa" || t == "kenapa" || t == "penyebab") has_why_cue = true;
+        }
+        if (prompt.find(':') != string::npos) has_analogy_cue = true;
+
         // Track topic / anaphora when user asks follow-up ("itu", "tersebut", etc.)
         string query_str = prompt;
         if (!brain.bw_core.last_topic.empty() && !prompt.empty()) {
-            auto ptoks = BrocaWernickeCore::tokenize_id(prompt);
             for (const auto& t : ptoks) {
                 if (t == "itu" || t == "tadi" || t == "tersebut") {
                     query_str += " " + brain.bw_core.last_topic;
@@ -5454,11 +6613,42 @@ struct LivingDaemon {
             }
         }
 
-        // 1) Check INT4 Knowledge Bank
+        // 0) R32A: Titans Surprise-Gated GNW Nuance observation (only on structured/known inputs, never gibberish!)
+        bool is_gibberish = (!prompt.empty() && intent == BrocaWernickeCore::INT_UNKNOWN && matched == 0 &&
+                             !has_discourse_cue && !has_analogy_cue && !has_blend_cue && !has_why_cue);
+        BrocaWernickeCore::TitansDiscourseWorkspace::RecallResult titans_hit;
+        if (!prompt.empty() && !is_gibberish) {
+            brain.bw_core.titans.observe_turn(prompt);
+            // Recall previous entity/nuance only when user asks about or probes a tracked entity
+            bool is_recall_q = false;
+            for (const auto& t : ptoks) {
+                if (t == "apa" || t == "apakah" || t == "bagaimana" || t == "ingat" ||
+                    t == "status" || t == "tentang" || t == "tadi" || t == "gimana" || t == "sekarang") {
+                    is_recall_q = true;
+                    break;
+                }
+            }
+            if (is_recall_q) titans_hit = brain.bw_core.titans.recall_context(query_str);
+        }
+
+        // 1) Check INT4 Knowledge Bank (with R32D morphemic root fallback)
         string kb_hit_k, kb_hit_v; float kb_sim = 0.0f;
         bool has_kb = false;
         if (!query_str.empty() && !brain.int4_bank.keys.empty()) {
             has_kb = brain.int4_bank.query_concept(query_str, kb_hit_k, kb_hit_v, kb_sim) && kb_sim >= 0.42f;
+            if (!has_kb) {
+                string stem_q;
+                for (const auto& t : ptoks) {
+                    auto md = BrocaWernickeCore::decompose_indonesian(t);
+                    if (!md.stem.empty() && md.stem != t) {
+                        if (!stem_q.empty()) stem_q += " ";
+                        stem_q += md.stem;
+                    }
+                }
+                if (!stem_q.empty()) {
+                    has_kb = brain.int4_bank.query_concept(stem_q, kb_hit_k, kb_hit_v, kb_sim) && kb_sim >= 0.42f;
+                }
+            }
         }
         if (kb_k_out) *kb_k_out = has_kb ? kb_hit_k : "";
         if (kb_v_out) *kb_v_out = has_kb ? kb_hit_v : "";
@@ -5488,6 +6678,47 @@ struct LivingDaemon {
             }
         }
 
+        // 3) Check R32C Abductive Root Cause when user asks "mengapa / penyebab"
+        vector<string> abduced_chain;
+        double abduced_sc = 0.0; string abduced_note;
+        if (has_why_cue && !brain.reasoner.theory.pred_names.empty()) {
+            for (const auto& t : ptoks) {
+                if (brain.reasoner.theory.abduce_root(t, abduced_chain, &abduced_sc, &abduced_note)) break;
+            }
+        }
+
+        // 4) Check R32B Analogy or Creative Blend
+        CorticalBrain::DMNCreativeAnalogizer::AnalogyResult an_res;
+        if (has_analogy_cue) {
+            vector<string> terms;
+            for (const auto& t : ptoks) {
+                if (t == "analogi" || t == "ibarat" || t == "sebanding" || t == "seperti" ||
+                    t == "adalah" || t == "apa" || t == "maka" || t == "ke" || t == "terhadap") continue;
+                terms.push_back(t);
+            }
+            if (terms.size() >= 3) {
+                vector<string> extra = brain.bw_core.words;
+                extra.insert(extra.end(), brain.int4_bank.keys.begin(), brain.int4_bank.keys.end());
+                an_res = brain.analogizer.analogy_solve(terms[0], terms[1], terms[2], brain.reasoner, extra);
+            }
+        }
+        CorticalBrain::DMNCreativeAnalogizer::BlendResult bl_res;
+        if (has_blend_cue && !an_res.ok) {
+            vector<string> seeds;
+            for (const auto& t : ptoks) {
+                if (!BrocaWernickeCore::TitansDiscourseWorkspace::is_stop_or_nuance(t) &&
+                    t != "bayangkan" && t != "kreatif" && t != "gabungkan" && t != "sintesis" &&
+                    t != "ciptakan" && t != "ide") {
+                    seeds.push_back(t);
+                }
+            }
+            if (seeds.size() >= 2) {
+                vector<string> extra = brain.bw_core.words;
+                extra.insert(extra.end(), brain.int4_bank.keys.begin(), brain.int4_bank.keys.end());
+                bl_res = brain.analogizer.creative_blend(seeds[0], seeds[1], brain.reasoner, extra);
+            }
+        }
+
         BrocaWernickeCore::UtteranceTrace tr;
         tr.intent = BrocaWernickeCore::intent_name(intent);
         tr.parse_conf = pconf;
@@ -5503,7 +6734,43 @@ struct LivingDaemon {
             return hits;
         };
 
-        if (!proof_path.empty()) {
+        if (an_res.ok) {
+            tr.text = an_res.answer + " (padanan struktur relasional FHRR)";
+            tr.source = "fhrr_analogy";
+            tr.min_fid = max(0.55f, min(1.0f, an_res.score));
+            tr.residual = max(0.0f, 1.0f - an_res.score);
+            tr.roles_summary = "ANALOGY=" + an_res.answer;
+            brain.bw_core.last_topic = an_res.answer;
+        } else if (bl_res.ok) {
+            tr.text = bl_res.synthesis + " (sintesis DMN+ECN)";
+            tr.source = "dmn_ecn_blend";
+            tr.min_fid = max(0.55f, bl_res.coherence);
+            tr.residual = max(0.0f, 1.0f - bl_res.coherence);
+            tr.roles_summary = "BLEND=" + bl_res.bridge;
+            brain.bw_core.last_topic = bl_res.bridge;
+        } else if (!abduced_chain.empty()) {
+            string chain_sent = abduced_chain[0];
+            for (size_t i = 1; i < abduced_chain.size(); ++i) chain_sent += " menyebabkan " + abduced_chain[i];
+            tr.text = chain_sent + " (" + abduced_note + ")";
+            tr.source = "abductive_theory";
+            tr.min_fid = (float)max(0.55, min(1.0, abduced_sc));
+            tr.residual = (float)max(0.0, 1.0 - abduced_sc);
+            tr.roles_summary = "ABDUCTION=" + chain_sent;
+            brain.bw_core.last_topic = abduced_chain.front();
+        } else if (titans_hit.found) {
+            string nu_prefix = (titans_hit.nuance == "hypothetical") ? "dalam skenario seandainya " :
+                               (titans_hit.nuance == "negated") ? "bukan " :
+                               (titans_hit.nuance == "uncertain") ? "mungkin " : "";
+            string clean_attr = titans_hit.attribute;
+            for (char& ch : clean_attr) if (ch == '_') ch = ' ';
+            string fact_sent = titans_hit.entity + " " + nu_prefix + clean_attr;
+            tr.text = fact_sent;
+            tr.source = "titans_discourse";
+            tr.min_fid = max(0.65f, titans_hit.confidence);
+            tr.residual = max(0.0f, 1.0f - titans_hit.confidence);
+            tr.roles_summary = "ENT=" + titans_hit.entity + " NUANCE=" + titans_hit.nuance + " ATTR=" + clean_attr;
+            brain.bw_core.last_topic = titans_hit.entity;
+        } else if (!proof_path.empty()) {
             // Multi-hop deliberative causal realization via ThoughtCond_SelSSM + PFC working-memory salience
             string chain_sent = proof_path[0];
             for (size_t i = 1; i < proof_path.size(); ++i) {
@@ -5547,7 +6814,7 @@ struct LivingDaemon {
             tr.residual = max(0.0f, 1.0f - kb_sim);
             tr.roles_summary = "TOPIC=" + kb_hit_k + " CONTENT=" + kb_hit_v;
             brain.bw_core.last_topic = kb_hit_k;
-        } else if (!prompt.empty() && intent == BrocaWernickeCore::INT_UNKNOWN && matched == 0) {
+        } else if (is_gibberish) {
             // Calibrated Open-World Epistemic Abstention on unrecognized gibberish!
             float th32[BrocaWernickeCore::LM_TD]{};
             string abst_cue = "aku belum pasti memahami maksud kalimat itu jadi jelaskan lagi";
@@ -6145,12 +7412,31 @@ struct LivingDaemon {
                 if (q.empty()) return "{\"ok\":false,\"error\":\"Isi kueri.\"}";
                 string k, v; float sim = 0.0f;
                 bool found = brain.int4_bank.query_concept(q, k, v, sim);
+                string morphed_stem = "";
+                if (!found || sim < 0.45f) {
+                    auto qtoks = BrocaWernickeCore::tokenize_id(q);
+                    string sq;
+                    for (const auto& t : qtoks) {
+                        auto md = BrocaWernickeCore::decompose_indonesian(t);
+                        if (!md.stem.empty() && md.stem != t) {
+                            if (!sq.empty()) sq += " ";
+                            sq += md.stem;
+                        }
+                    }
+                    if (!sq.empty()) {
+                        string k2, v2; float sim2 = 0.0f;
+                        if (brain.int4_bank.query_concept(sq, k2, v2, sim2) && sim2 > sim) {
+                            found = true; k = k2; v = v2; sim = sim2; morphed_stem = sq;
+                        }
+                    }
+                }
                 ostringstream out;
                 out << fixed << setprecision(3);
                 out << "{\"ok\":true,\"op\":\"knowledge_query\",\"found\":" << (found ? "true" : "false")
                     << ",\"key\":\"" << json_escape(k) << "\""
                     << ",\"value\":\"" << json_escape(v) << "\""
                     << ",\"sim\":" << sim
+                    << ",\"morphedStem\":\"" << json_escape(morphed_stem) << "\""
                     << ",\"int4Queries\":" << brain.int4_bank.total_queries << "}";
                 return out.str();
             }
@@ -6399,6 +7685,286 @@ struct LivingDaemon {
                     << ",\"lmVocabSize\":" << brain.bw_core.lm_vocab.size() << "}";
                 return out.str();
             }
+            if (op == "titans_test") {
+                // R32A: 64-Turn Nuanced Discourse with 80% distractor noise, corrections & hypotheticals
+                BrocaWernickeCore::TitansDiscourseWorkspace probe;
+                vector<string> entities = {"kapsul", "reaktor", "gerbang", "sensor", "rotor", "jembatan", "prisma", "katup"};
+                vector<string> attrs = {"stabil", "panas", "terbuka", "rusak", "kritis", "aktif", "beku", "penuh"};
+                vector<string> distractors = {
+                    "cuaca sore ini cukup berangin di sisi timur",
+                    "catatan log harian sudah tersimpan rapi",
+                    "lampu indikator berkedip pelan setiap detik",
+                    "arsip kalibrasi lama tidak perlu diubah lagi"
+                };
+                int ok_recall = 0, ok_corr = 0, ok_nuance = 0;
+                int total_ent = (int)entities.size();
+                auto t0 = chrono::steady_clock::now();
+                for (int round = 0; round < 5; ++round) {
+                    probe.reset();
+                    vector<string> gold_attr(total_ent), gold_nu(total_ent);
+                    for (int e = 0; e < total_ent; ++e) {
+                        string a0 = attrs[(e + round) % attrs.size()];
+                        string nu = (e % 3 == 0) ? "hypothetical" : (e % 3 == 1) ? "negated" : "factual";
+                        string sent = (nu == "hypothetical") ? ("seandainya " + entities[e] + " menjadi " + a0) :
+                                      (nu == "negated")      ? (entities[e] + " bukan " + a0) :
+                                                               (entities[e] + " adalah " + a0);
+                        probe.observe_turn(sent);
+                        gold_attr[e] = a0; gold_nu[e] = nu;
+                        for (int d = 0; d < 6; ++d) probe.observe_turn(distractors[(e + d + round) % distractors.size()]);
+                    }
+                    // Mid-dialogue surprise corrections on half the entities
+                    for (int e = 0; e < total_ent; e += 2) {
+                        string a1 = attrs[(e + round + 3) % attrs.size()];
+                        probe.observe_turn("ternyata " + entities[e] + " adalah " + a1);
+                        gold_attr[e] = a1; gold_nu[e] = "factual";
+                        for (int d = 0; d < 4; ++d) probe.observe_turn(distractors[(e + d) % distractors.size()]);
+                    }
+                    for (int e = 0; e < total_ent; ++e) {
+                        auto r = probe.recall_context("bagaimana status " + entities[e] + " sekarang");
+                        if (r.found && r.attribute == gold_attr[e]) ok_recall++;
+                        if (r.found && r.nuance == gold_nu[e]) ok_nuance++;
+                        if ((e % 2 == 0) && r.found && r.attribute == gold_attr[e] && r.nuance == "factual") ok_corr++;
+                    }
+                }
+                int tot_q = 5 * total_ent;
+                double us = chrono::duration<double, micro>(chrono::steady_clock::now() - t0).count() / max<uint64_t>(1, 5ULL * 72ULL);
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"titans_test\""
+                    << ",\"recall64TPct\":" << (100.0 * ok_recall / tot_q)
+                    << ",\"correctionOverwritePct\":" << (100.0 * ok_corr / (tot_q / 2))
+                    << ",\"nuanceAccPct\":" << (100.0 * ok_nuance / tot_q)
+                    << ",\"usPerTurn\":" << us
+                    << ",\"stateBytes\":" << probe.mem_bytes() << "}";
+                return out.str();
+            }
+            if (op == "analogy_test") {
+                // R32B: Cross-Domain FHRR Unitary Analogy (T = B * conj(A); Q = T * C) + DMN+ECN Creative Blend
+                DeliberativeReasoner rsn;
+                vector<pair<string, string>> pairs = {
+                    {"jantung", "darah"}, {"matahari", "planet"}, {"baterai", "arus"},
+                    {"akar", "air"}, {"server", "paket"}, {"mesin", "torsi"}
+                };
+                for (const auto& p : pairs) rsn.teach_rule(p.first, p.second, false, 0.92);
+                vector<string> vocab;
+                for (const auto& p : pairs) { vocab.push_back(p.first); vocab.push_back(p.second); }
+                int tot = 0, hit = 0, nov_ok = 0, coh_ok = 0;
+                auto t0 = chrono::steady_clock::now();
+                for (size_t i = 0; i < pairs.size(); ++i) {
+                    for (size_t j = 0; j < pairs.size(); ++j) {
+                        if (i == j) continue;
+                        auto res = brain.analogizer.analogy_solve(pairs[i].first, pairs[i].second, pairs[j].first, rsn, vocab);
+                        tot++;
+                        if (res.ok && res.answer == pairs[j].second) hit++;
+                        auto bl = brain.analogizer.creative_blend(pairs[i].first, pairs[j].second, rsn, vocab);
+                        if (bl.ok && bl.bridge != pairs[i].first && bl.bridge != pairs[j].second) nov_ok++;
+                        if (bl.ok && bl.coherence >= 0.35f) coh_ok++;
+                    }
+                }
+                double us = chrono::duration<double, micro>(chrono::steady_clock::now() - t0).count() / max(1, tot);
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"analogy_test\""
+                    << ",\"analogyAccPct\":" << (100.0 * hit / max(1, tot))
+                    << ",\"novelBlendPct\":" << (100.0 * nov_ok / max(1, tot))
+                    << ",\"coherentBlendPct\":" << (100.0 * coh_ok / max(1, tot))
+                    << ",\"pairsTested\":" << tot
+                    << ",\"usPerAnalogy\":" << us << "}";
+                return out.str();
+            }
+            if (op == "theory_test") {
+                // R32C: Disjoint 2-Hop Abduction + D-Sep Transitive Reduction + Popperian Confounder Splitting
+                AbductiveTheoryEngine eng;
+                auto t0 = chrono::steady_clock::now();
+                // Disjoint study 1: A -> M (H observed, I masked)
+                for (int i = 0; i < 10; ++i) {
+                    eng.observe_episode({"hipoksia", "kelelahan"}, {});
+                    eng.observe_episode({}, {"hipoksia", "kelelahan"});
+                }
+                // Disjoint study 2: M -> I (A masked!)
+                for (int i = 0; i < 10; ++i) {
+                    eng.observe_episode({"kelelahan", "gagal_nav"}, {});
+                    eng.observe_episode({}, {"kelelahan", "gagal_nav"});
+                }
+                // Popperian falsification + split: infeksi -> demam normally, kecuali jika antipiretik aktif!
+                for (int i = 0; i < 8; ++i) {
+                    eng.observe_episode({"infeksi", "demam"}, {"antipiretik"});
+                }
+                for (int i = 0; i < 6; ++i) {
+                    eng.observe_episode({"infeksi", "antipiretik"}, {"demam"});
+                }
+                auto laws = eng.extract_laws();
+                int tp = 0, fp = 0;
+                bool split_found = false;
+                for (const auto& l : laws) {
+                    if ((l.ante == "hipoksia" && l.cons == "kelelahan") ||
+                        (l.ante == "kelelahan" && l.cons == "gagal_nav") ||
+                        (l.ante == "infeksi" && l.cons == "demam")) tp++;
+                    else fp++;
+                    if (l.ante == "infeksi" && l.cons == "demam" && l.hasSplit && l.confounder == "antipiretik") split_found = true;
+                }
+                double prec = (tp + fp > 0) ? (double)tp / (tp + fp) : 0.0;
+                double rec = (double)tp / 3.0;
+                double f1 = (prec + rec > 0.0) ? (2.0 * prec * rec / (prec + rec)) : 0.0;
+
+                vector<string> ab_chain;
+                bool ab_ok = eng.abduce_root("gagal_nav", ab_chain) &&
+                             ab_chain.size() == 3 && ab_chain[0] == "hipoksia" && ab_chain[1] == "kelelahan";
+                double p_no = 0.0, p_yes = 0.0; string n1, n2;
+                eng.predict_conditioned("infeksi", "demam", {}, &p_no, &n1);
+                eng.predict_conditioned("infeksi", "demam", {"antipiretik"}, &p_yes, &n2);
+                bool rev_ok = split_found && (p_no >= 0.70) && (p_yes <= 0.30);
+                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"theory_test\""
+                    << ",\"causalDagF1Pct\":" << (100.0 * f1)
+                    << ",\"disjointAbductionPct\":" << (ab_ok ? 100.0 : 0.0)
+                    << ",\"popperRevisionPct\":" << (rev_ok ? 100.0 : 0.0)
+                    << ",\"splitsTriggered\":" << eng.total_splits
+                    << ",\"msElapsed\":" << ms << "}";
+                return out.str();
+            }
+            if (op == "morpheme_test") {
+                // R32D: Open-Vocab Indonesian Affixation + Root-Boundary Protection + Thousand-Brains 3-Column Consensus
+                unordered_set<string> known_stems = {"terima", "beri", "baca", "ajar", "tulis", "latih", "pelihara", "aman", "stabil", "lindung"};
+                vector<pair<string, pair<string, int>>> probes = {
+                    {"memberikan", {"beri", 1}}, {"diberikan", {"beri", 2}}, {"terima", {"terima", 0}},
+                    {"menerima", {"terima", 1}}, {"pembacaan", {"baca", 5}}, {"berlatih", {"latih", 3}},
+                    {"terlindung", {"lindung", 4}}, {"pengamanan", {"aman", 5}}, {"pelatihan", {"latih", 5}},
+                    {"ditulis", {"tulis", 2}}, {"mengajar", {"ajar", 1}}, {"menstabilkan", {"stabil", 1}}
+                };
+                int stem_ok = 0, role_ok = 0;
+                for (const auto& pr : probes) {
+                    auto md = BrocaWernickeCore::decompose_indonesian(pr.first, &known_stems);
+                    if (md.stem == pr.second.first) stem_ok++;
+                    if (md.voice_role == pr.second.second) role_ok++;
+                }
+                // Live Thousand-Brains 3-Column Occlusion Consensus simulation
+                mt19937 rng(2026);
+                normal_distribution<float> clean_n(0.0f, 0.25f), occ_n(0.0f, 3.2f);
+                int N = 300, nc = 6, robust_ok = 0, mono_ok = 0;
+                auto t0 = chrono::steady_clock::now();
+                for (int i = 0; i < N; ++i) {
+                    int y = i % nc;
+                    int occ = i % 3; // 1 of 3 cortical columns heavily occluded
+                    float votes[6]{};
+                    for (int col = 0; col < 3; ++col) {
+                        float lg[6], pr[6], mx = -1e9f, sm = 0.0f;
+                        for (int c = 0; c < nc; ++c) {
+                            float sig = ((c == y) ? 2.4f : 0.0f) + ((col == occ) ? occ_n(rng) : clean_n(rng));
+                            lg[c] = sig; mx = max(mx, sig);
+                        }
+                        for (int c = 0; c < nc; ++c) { pr[c] = expf(lg[c] - mx); sm += pr[c]; }
+                        int b1 = 0; float p1 = 0.0f, p2 = 0.0f;
+                        for (int c = 0; c < nc; ++c) {
+                            pr[c] /= max(1e-8f, sm);
+                            if (pr[c] > p1) { p2 = p1; p1 = pr[c]; b1 = c; }
+                            else if (pr[c] > p2) p2 = pr[c];
+                        }
+                        if (col == 0 && b1 == y) mono_ok++;
+                        votes[b1] += max(0.05f, p1 - p2);
+                    }
+                    int win = (int)(max_element(votes, votes + nc) - votes);
+                    if (win == y) robust_ok++;
+                }
+                double us = chrono::duration<double, micro>(chrono::steady_clock::now() - t0).count() / N;
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"morpheme_test\""
+                    << ",\"oovStemAccPct\":" << (100.0 * stem_ok / probes.size())
+                    << ",\"oovRoleAccPct\":" << (100.0 * role_ok / probes.size())
+                    << ",\"monoOccAccPct\":" << (100.0 * mono_ok / N)
+                    << ",\"threeColConsensusPct\":" << (100.0 * robust_ok / N)
+                    << ",\"usPerSample\":" << us << "}";
+                return out.str();
+            }
+            if (op == "abduce_observe") {
+                vector<string> present = json_get_str_array(req, "present");
+                vector<string> absent = json_get_str_array(req, "absent");
+                string query_target = json_get_str(req, "queryTarget");
+                if (present.empty() && absent.empty()) {
+                    return "{\"ok\":false,\"error\":\"Sertakan array present/absent untuk observasi episodik.\"}";
+                }
+                int new_splits = brain.reasoner.theory.observe_episode(present, absent);
+                brain.reasoner.sync_discovered_theories();
+                auto laws = brain.reasoner.theory.extract_laws();
+                vector<string> ab_chain;
+                double ab_score = 0.0; string ab_note;
+                bool ab_ok = !query_target.empty() &&
+                             brain.reasoner.theory.abduce_root(query_target, ab_chain, &ab_score, &ab_note);
+                brain.save(bin_path(), world);
+                ostringstream out;
+                out << fixed << setprecision(3);
+                out << "{\"ok\":true,\"op\":\"abduce_observe\""
+                    << ",\"observations\":" << brain.reasoner.theory.total_observations
+                    << ",\"newSplits\":" << new_splits
+                    << ",\"totalSplits\":" << brain.reasoner.theory.total_splits
+                    << ",\"ruleCount\":" << brain.reasoner.rule_count()
+                    << ",\"abduced\":" << (ab_ok ? "true" : "false")
+                    << ",\"abductionScore\":" << ab_score
+                    << ",\"abductionNote\":\"" << json_escape(ab_note) << "\""
+                    << ",\"abductionPath\":[";
+                for (size_t i = 0; i < ab_chain.size(); ++i) {
+                    if (i) out << ",";
+                    out << "\"" << json_escape(ab_chain[i]) << "\"";
+                }
+                out << "],\"laws\":[";
+                for (size_t i = 0; i < laws.size() && i < 24; ++i) {
+                    if (i) out << ",";
+                    out << "{\"ante\":\"" << json_escape(laws[i].ante) << "\""
+                        << ",\"cons\":\"" << json_escape(laws[i].cons) << "\""
+                        << ",\"nominalConf\":" << laws[i].nominalConf
+                        << ",\"support\":" << laws[i].support
+                        << ",\"hasSplit\":" << (laws[i].hasSplit ? "true" : "false")
+                        << ",\"confounder\":\"" << json_escape(laws[i].confounder) << "\""
+                        << ",\"condPosProb\":" << laws[i].condPosProb
+                        << ",\"condNegProb\":" << laws[i].condNegProb << "}";
+                }
+                out << "]}";
+                return out.str();
+            }
+            if (op == "analogy_solve") {
+                string a = json_get_str(req, "a");
+                string b = json_get_str(req, "b");
+                string c = json_get_str(req, "c");
+                if (a.empty() || b.empty() || c.empty()) {
+                    return "{\"ok\":false,\"error\":\"Isi konsep A, B, dan C.\"}";
+                }
+                vector<string> extra = brain.bw_core.words;
+                extra.insert(extra.end(), brain.int4_bank.keys.begin(), brain.int4_bank.keys.end());
+                auto res = brain.analogizer.analogy_solve(a, b, c, brain.reasoner, extra);
+                ostringstream out;
+                out << fixed << setprecision(3);
+                out << "{\"ok\":true,\"op\":\"analogy_solve\""
+                    << ",\"found\":" << (res.ok ? "true" : "false")
+                    << ",\"answer\":\"" << json_escape(res.answer) << "\""
+                    << ",\"score\":" << res.score
+                    << ",\"runnerUp\":" << res.runner_up
+                    << ",\"candidatesChecked\":" << res.candidates_checked << "}";
+                return out.str();
+            }
+            if (op == "creative_blend") {
+                string seed_a = json_get_str(req, "seedA");
+                string seed_b = json_get_str(req, "seedB");
+                if (seed_a.empty() || seed_b.empty()) {
+                    return "{\"ok\":false,\"error\":\"Isi seedA dan seedB.\"}";
+                }
+                vector<string> extra = brain.bw_core.words;
+                extra.insert(extra.end(), brain.int4_bank.keys.begin(), brain.int4_bank.keys.end());
+                auto bl = brain.analogizer.creative_blend(seed_a, seed_b, brain.reasoner, extra);
+                ostringstream out;
+                out << fixed << setprecision(3);
+                out << "{\"ok\":true,\"op\":\"creative_blend\""
+                    << ",\"found\":" << (bl.ok ? "true" : "false")
+                    << ",\"synthesis\":\"" << json_escape(bl.synthesis) << "\""
+                    << ",\"bridge\":\"" << json_escape(bl.bridge) << "\""
+                    << ",\"novelty\":" << bl.novelty
+                    << ",\"coherence\":" << bl.coherence
+                    << ",\"candidatesExplored\":" << bl.candidates_explored << "}";
+                return out.str();
+            }
             if (op == "clear_knowledge") {
                 brain.reasoner.clear();
                 brain.sdm.clear();
@@ -6407,6 +7973,8 @@ struct LivingDaemon {
                 brain.int4_bank.reset(20261221);
                 brain.ssm.reset(42);
                 brain.bw_core.reset();
+                brain.tb_agreement = 1.0;
+                brain.tb_consensus_conf = 0.0;
                 brain.save(bin_path(), world);
                 return "{\"ok\":true,\"op\":\"clear_knowledge\",\"ruleCount\":0,\"factCount\":0,\"sdmWrites\":0}";
             }
