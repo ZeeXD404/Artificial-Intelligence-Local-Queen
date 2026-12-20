@@ -2271,13 +2271,17 @@ struct BrocaWernickeCore {
 
             // Skip overwriting entity slots on pure questions unless they assert a binding
             bool is_question = false;
-            bool is_assertion = (is_corr || nuance != "factual");
+            bool has_copula = false;
+            bool has_hyp_corr = is_corr;
             for (const auto& t : toks) {
                 if (t == "apa" || t == "apakah" || t == "bagaimana" || t == "mengapa" || t == "kenapa" || t == "ingat") {
                     is_question = true;
                 }
-                if (t == "adalah" || t == "menjadi" || t == "merupakan" || t == "berstatus" || t == "kondisinya") {
-                    is_assertion = true;
+                if (t == "adalah" || t == "menjadi" || t == "merupakan" || t == "berstatus" || t == "kondisinya" || t == "bukan") {
+                    has_copula = true;
+                }
+                if (t == "seandainya" || t == "andaikan" || t == "misalkan" || t == "misalnya" || t == "umpama") {
+                    has_hyp_corr = true;
                 }
             }
 
@@ -2285,6 +2289,8 @@ struct BrocaWernickeCore {
             for (const auto& t : toks) if (!is_stop_or_nuance(t)) content.push_back(t);
             if (content.size() < 2 && is_question) return;
             if (content.empty()) return;
+
+            bool is_assertion = has_copula || has_hyp_corr || (content.size() <= 3 && nuance != "factual");
 
             string ent = content[0];
             string attr = (content.size() >= 2) ? content.back() : content[0];
