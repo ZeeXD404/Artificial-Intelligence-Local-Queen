@@ -173,3 +173,70 @@ Untuk bergerak naik dari agen sensorimotor-simbolik mini menuju kecerdasan lokal
     2. *Cara belajar*: koreksi kesalahan prediksi sensorik-sosial terus-menerus + neuromodulator (`DA/NE/ACh`) + plastisitas lokal (`STDP/e-prop`) + konsolidasi tidur (`SWR`) + *grounding* fisik/sosial bertahun-tahun.
     3. *Menyusun kalimat kata per kata* (model psikolinguistik *Levelt*, bersifat inkremental): **Conceptualizer** (menyusun pesan pra-verbal dari ruang abstrak) → **Formulator** (memilih *lemma*/konsep kata, peran sintaksis, dan urutan tata bahasa di sekitar area Broca / jaringan *left inferior frontal–posterior temporal*) → **Artikulator + self-monitoring** (mengubah ke bunyi/tulisan sambil terus memantau apakah kata yang keluar cocok dengan maksud awal).
   - **Celah utama `LIVEBR10` saat ini**: analog miniatur *Conceptualizer* (`Z1/Z2`, `PBWM`, `FHRR`, `imaginedPath`, `DeliberativeReasoner`, `INT4/SDM`) sudah ada, tetapi **jembatan Formulator/Broca inkremental** (menerjemahkan vektor pikiran abstrak → rangkaian kata sesuai sintaks + *self-monitoring*) dan **pengalaman korpus dialog nyata** belum ada.
+- **[2026-12-20] Riset `R30A–R30D` & Integrasi `LIVEBR11` (`BrocaWernickeCore` + `ResidualSelectiveLM`, 266.278 Neuron, 39,04M Sinaps, `52,71 MB` RAM / `53,67 MB` Disk)**:
+  - **Eksperimen Lab `R30A` (kegagalan awal → diagnosis → terobosan `R30A-v2`)**:
+    - *`R30A` awal (`D=192` superposisi + `W_syn` tanpa memori peran)*: `OpenLoop_ElmanRNN` & `OpenLoop_SelSSM` mencapai `100%` bersih tetapi jatuh ke **`66,00%`** saat `35%` *slip-of-the-tongue*. Sementara `Broca_Wernicke_Loop` awal hanya **`16,00%`** karena crosstalk (`σ=√(6/192)=0,177`) dan `W_syn` tanpa mask `emitted_role` — namun sudah terbukti mampu mendeteksi slip & melakukan self-repair (`"energi koreksi bahaya"`).
+    - *`R30A-v2` (terobosan: **Cortical Topographic Subspace Binding + Successive Interference Cancellation (SIC) + `emitted_role` + Wernicke Efference-Copy Self-Monitor**)*:
+      | Model | Unseen Combo (`0%` slip) | Unseen Combo (`35%` slip) | **Zero-Shot OOV (`0%` slip)** | **Zero-Shot OOV (`35%` slip)** | Latensi | RAM |
+      | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+      | `OpenLoop_SelSSM` | `100,00%` | `66,00%` | `0,00%` | `0,00%` | `58,53 µs/tok` | `464,90 KB` |
+      | `BW_SIC_Superposed_D512` | `EM=0% / SemOK=86,5%` | `SemOK=86,5%` (`rep=4,39`) | `SemOK=87,25%` | — | `87,42 µs/tok` | `1,02 KB` |
+      | `BW_SIC_Subspace_Open` | `100,00%` | `66,00%` | `100,00%` | `66,00%` | `4,59 µs/tok` | `1,02 KB` |
+      | **`BW_SIC_Subspace_Closed`** | **`100,00%`** | **`SemOK=100,00%`** (`rep=0,34`) | **`EM=100,00%`** | **`SemOK=100,00%`** | **`4,10 µs/tok` (`14×`↑)** | **`1,02 KB` (`456×`↓)** |
+  - **Eksperimen Lab `R30B` & `R30B-v2` (Belajar Bahasa Mentah Tanpa Label Peran)**:
+    - *`R30B` (korpus Indonesia tak berlabel, `V=147`)*: `Bigram_Markov` `PPL=2,86 / Top1=66,01%` (`84,41 KB`) vs **`SelSSM_1L_H64`** `PPL=1,44 / Top1=88,11%` (`80,45 KB`, `12,41 µs/tok`) vs **`SelSSM_2L_H64_Res`** `PPL=1,44 / Top1=88,14%` (`129,20 KB`).
+    - *`R30B-v2` (ketergantungan jarak jauh `~13` token lintas distraktor)*: `Bigram_Markov` **`51,25%`** | `SelSSM_1L_H64` **`97,25%`** (`49,00 KB`) | **`SelSSM_2L_H64_Res`** **`100,00%`** (`97,75 KB`).
+  - **Eksperimen Lab `R30C` → `R30C-v2` (Noise SNR & Honesty Abstention)**:
+    - *`R30C` awal*: menangkap noise tak terkalibrasi (`σ=0,08` → L2 norm `0,64`) dan kelemahan trigram murni terhadap typo karakter ganda (`"bahayaa"`).
+    - *`R30C-v2` (kalibrasi L2 noise `η` + encoder morfologis **duplicate-collapse + bigram + trigram**)*:
+      | Noise `η` | `NoMon` Exact / Halluc | **`Monitor` Exact / Abstain / Halluc** |
+      | ---: | ---: | ---: |
+      | `0,00` | `100,00%` / `0,00%` | **`100,00%` / `0,00%` / `0,00%`** |
+      | `0,35` | `100,00%` / `0,00%` | **`100,00%` / `0,00%` / `0,00%`** |
+      | `0,70` | `0,00%` / `100,00%` | **`100,00%` / `0,00%` / `0,00%`** |
+      | `1,00` | `0,00%` / `100,00%` | **`91,33%` / `8,67%` / `0,00%`** |
+      | `1,40` | `0,00%` / `100,00%` | **`4,33%` / `95,67%` / `0,00%`** |
+    - Typo morfologis: `"bahayaa"` → `"bahaya"`, `"makanann"` → `"makanan"`, `"memiliih"` → `"memilih"`, `"amann"` → `"aman"` (`parseConf=1,00`, `minFid=1,00`).
+  - **Eksperimen Lab `R30D` (Skala Mobile `< 90 MB`)**:
+    - Pada `V=4.096`, `BL=64`, `SelSSM-2L (E=64, H=128, 864.768 param)`: `INT8` total tambahan hanya **`1,09 MB`** (`F32`: `4,30 MB`), dengan kecepatan unbind nyata **`29,94 µs/kata` (`33.402 kata/detik`)**.
+  - **Hasil Terukur Integrasi `LIVEBR11` (Live HTTP + Persistensi Backward-Compat `LIVEBR10 → LIVEBR11`)**:
+    - Binary `546 KB` (lolos kompilasi `-mavx2 -mfma` **dan** `-mno-avx2` scalar tanpa error/warning).
+    - Total **266.278 neuron nyata** & **39.037.235 sinaps nyata**, RAM aktif **`52,71 MB`**, `living_brain.bin` **`53,67 MB`** (magic **`LIVEBR11`**, `59,6%` dari batas `90 MB`; kenaikan dari `42,37 MB` berasal dari buffer `hippo` yang terisi penuh seiring `ticksLived=12.873`, sedangkan `bw_core` sendiri hanya `489.739 B`!).
+    - Live `thought_speak_test`: **`zeroShotEmPct=100,00%, slipSemOkPct=100,00%, repairs=67, maxResidual=0,00, 3,51 µs/tok`** (`"aku menganalisis energi koreksi gravitasi orbit karena terbukti"`).
+    - Live `broca_monitor_test`: **`η=0,70`: `100,0% Exact / 0,0% Halluc`** | **`η=1,00`: `92,5% Exact / 7,5% Abstain / 0,0% Halluc`** | **`η=1,40`: `3,0% Exact / 97,0% Abstain / 0,0% Halluc`** (vs `NoMon` `100,0%` halusinasi di semua titik!).
+    - Perbaikan pasca uji live: ambang `parse_to_thought` dinaikkan `0,48 → 0,62` agar kata asing tak terkait tidak salah cocok. Setelah perbaikan:
+      - `"tumbuhan cahaya matahari glukosa"` → **`"pasti aku mengingat fotosintesis karena terbukti"`** (`source=int4_memory, kbSim=0,68, minFid=1,00, residual=0,00`).
+      - `"sepertinya aku menghindari bahayaa karena kontradiksi"` → **`"sepertinya aku menghindari bahaya karena kontradiksi"`** (`parseConf=1,00, minFid=1,00, residual=0,00`).
+      - `"kwxyz bloop"` → `matchedTokens=0`, jatuh bersih ke kondisi tubuh nyata **`"pasti aku sedang berbelok jalur kanan karena aman"`**.
+    - Live `ssm_lm_train` / `ssm_lm_complete`: bertahan lintas restart (`lmVocabSize=31, lmSeqsTrained=3, lexiconSize=79`).
+    - **Catatan jujur batas saat ini**: `BrocaWernickeCore` kini sudah benar-benar menjembatani *ruang pikiran abstrak → kalimat kata-demi-kata + self-repair + 0% halusinasi*, tetapi `ResidualSelectiveLM` masih perlu **korpus percakapan Indonesia besar** untuk mengobrol bebas sealami manusia (setelah hanya 3 kalimat latih, ia masih mengulang kata). Tetap bukan pengganti LLM frontier atau `86 miliar` neuron otak manusia.
+- **[2026-12-20] Audit Ulang Lab `R31A–R31E`, Pembuangan Seluruh Jalan Pintas Template, & Integrasi `LIVEBR12` (`266.407` Neuron, `39,07M` Sinaps, `53,09 MB` RAM / `53,88 MB` Disk)**:
+  - **6 Masalah Nyata `LIVEBR11` yang Ditemukan & Dibuang**:
+    1. *Aturan `if/else` langsung di `think_speak`*: sebelumnya `think_speak` membaca `world.energy`/`world.integrity` dengan cabang `if/else`, dan pengetahuan `INT4` memakai template `"mengingat X karena terbukti"` (mengabaikan isi penjelasan!). **Dibuang total.**
+    2. *Pemotongan `8×64` band di FHRR*: terlalu kaku memotong `512` dim menjadi 8 subruang terpisah; diganti **Dense Distributed `D=512` FHRR Unitary Phasor Superposition + Distributed SIC** (seluruh 512 dimensi dipakai bersama).
+    3. *LM SelSSM-2L tanpa pengkondisian pikiran & jebakan repetisi*: awalan ambigu `"aku harus ..."` kolaps ke 1 pola (`30%`), dan celah *off-by-one* pembaruan refraktori ALIF sempat menyebabkan token kembar (`"glukosa glukosa"`), ditambah *catastrophic forgetting* saat `ingest_knowledge` menimpa memori bahasa.
+    4. *Closed-world intent classifier*: input acak seperti `"zxqv blorf 7766"` dipaksa masuk kelas `praise`.
+    5. *`interact` vs `think_speak` terpisah*: disatukan ketika bahasa sudah grounded ke `BrocaWernickeCore`, tetap jujur memakai impuls pre-linguistik bila masih tabula rasa awal.
+    6. *Bias skala kosinus FHRR pada `K=6..8`*: ambang kosinus tetap (`0,36`) membuat kata pertama ter-superposisi (`1/√8 ≈ 0,354`) salah dianggap rapuh sebelum SIC berjalan; diganti rumus **SNR teoretis informasi step-invariant $\sqrt{S / (S + N_0)}$** (`thr = 0,66`).
+  - **Hasil Riset Lab `R31A–R31E` (sebelum/sesudah perbaikan)**:
+    - `R31A-v3` (*Dendritic NMDA `tanh(Wd1 z)·σ(Wd2 z)` + Direct Feedback Alignment*, `gamma=3.2/√Z`): `81,46%` MeanFacetAcc (`Z=256 k-WTA=64`, tanpa *weight transport*) vs LVQ Hopfield `68,48%` dan NMDA linear awal `70,58%`.
+    - `R31B-v2` (*Thought-Conditioned `SelSSM-2L` + ALIF Lexical Refractory*): `AmbigSteerExact` naik `30,00% → 100,00%`, `AdjRepeat = 0,00%`.
+    - `R31C-v2` (*Dense Distributed `D=512` FHRR + SIC*, `K=8..12`, `η=0,75`): `K=8` **`100,00% Exact`**, `K=12` **`99,00%` (SIC)**.
+    - `R31D-v2` (*Open-World Intent Net + familiarity/confidence gate*): `100,00%` (`10/10`) termasuk penolakan jujur pada input acak.
+  - **Hasil Terukur `LIVEBR12` (Live HTTP + `--lab` 3-Mode + Persistensi Lintas Restart)**:
+    - Kompilasi `-mavx2 -mfma` (`640 KB`) dan `-mno-avx2` scalar lolos tanpa error/warning.
+    - `--lab` (2000 ticks, `amygMode=1` default): `avgTickUs = 24.270 µs` (`24,3 ms/tick` vs batas `40 ms`), `predMse = 0,00182`, `cbMse = 0,01323`; ablasi `amygMode=0` `bad=43` vs `amygMode=1` `bad=34`.
+    - Total **`266.407` neuron nyata** & **`39.067.860` sinaps nyata**, RAM aktif **`53,09 MB`**, file `living_brain.bin` **`53,88 MB`** (magic **`LIVEBR12`**, backward-compat dari `LIVEBR10`/`LIVEBR11`).
+    - `NeuralConceptualizer` live: `conceptualizerUpdates = 9.732`, **`conceptualizerAccEma = 96,78%`** (hanya membaca `[Z1, Z2, neuromodulator]`, nol akses ke `world.*`!); benchmark inisialisasi acak `neural_concept_test`: `37,94% → 82,44%` (`118 KB`).
+    - `lm_coherence_test` + *Hippocampal Interleaved Replay* + *PFC Working-Memory Closure*: **`AmbigSteerExact = 100,00%`**, **`AdjRepeat = 0,00%`**.
+    - `thought_speak_test` (Dense `D=512` FHRR tanpa band slicing): **`ZeroShotEM = 98,33%`, `SlipSemOK = 90,00%` (`repairs = 30`)**.
+    - `broca_monitor_test` (`SNR S/(S+N0)`, `thr=0,66`): `η=0,70`: `Exact=99,17%, Halluc=0,83%` | `η=1,00`: `Exact=69,17%, Abstain=30,83%, Halluc=0,00%` (vs `NoMon 14,17%`) | `η=1,20`: `Exact=15,83%, Abstain=84,17%, Halluc=0,00%` (vs `NoMon 35,83%`) | `η=1,60`: `Abstain=100,00%, Halluc=0,00%` (vs `NoMon 90,83%`).
+    - Dialog live lintas restart terverifikasi:
+      - `"jelaskan apa itu fotosintesis"` → `"fotosintesis adalah tumbuhan hijau mengubah cahaya matahari menjadi glukosa"` (`int4_memory`).
+      - `"kenapa hujan menyebabkan bahaya"` → `"hujan menyebabkan jalan licin bahaya"` (`deliberative_proof`).
+      - `""` (pikiran tubuh murni) → `"sepertinya aku harus berbelok jalur kanan karena kritis"` (`neural_conceptualizer, minFid=0,999`).
+      - `"zxqv blorf 7766"` → `"aku belum pasti memahami maksud itu jelaskan lagi"` (`epistemic_abstain, abstained=true`).
+  - **Batas Jujur yang Masih Tersisa**:
+    1. Leksikon & kosakata LM aktif baru ~`102–127` kata dan `int4Concepts=3` (karena belum diberi korpus percakapan/pengetahuan offline ratusan ribu entri), sehingga kalimat terbuka di luar materi yang pernah diajarkan masih pendek/terbatas.
+    2. Pemahaman konteks wacana multi-kalimat panjang & tata bahasa Indonesia yang kaya variasi gaya bicara belum setara manusia dewasa atau LLM frontier (`86 miliar` neuron biologis vs `266 ribu` neuron lokal saat ini).
+

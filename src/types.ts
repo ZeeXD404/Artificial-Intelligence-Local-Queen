@@ -146,6 +146,7 @@ export interface BrainState {
   trace: TraceSample[];
   architecture?: ArchitectureTelemetry;
   memory?: MemoryTelemetry;
+  brocaWernicke?: BrocaWernickeTelemetry;
   planner?: PlannerTelemetry;
   reasoning?: ReasoningState;
 }
@@ -208,6 +209,30 @@ export interface MemoryTelemetry {
   ssmSteps?: number;
   ssmEnergy?: number;
   ssmBytes?: number;
+}
+
+export interface BrocaWernickeTelemetry {
+  lexiconSize: number;
+  thoughtDims: number;
+  roles: number;
+  lmVocabSize: number;
+  lmSeqsTrained: number;
+  lmBytes: number;
+  conceptualizerUpdates?: number;
+  conceptualizerAccEma?: number;
+  lastIntent?: string;
+  lastTopic?: string;
+  totalUtterances: number;
+  totalRepairs: number;
+  totalAbstains: number;
+  lastText: string;
+  lastRoles: string;
+  lastSource: string;
+  lastMinFid: number;
+  lastResidual: number;
+  lastRepairs: number;
+  lastAbstained: boolean;
+  lastLmNext: string;
 }
 
 export interface PlannerTelemetry {
@@ -348,6 +373,88 @@ export interface KnowledgeQueryResponse {
   value: string;
   sim: number;
   int4Queries: number;
+  error?: string;
+}
+
+export interface ThinkSpeakResponse {
+  ok: boolean;
+  op: string;
+  text: string;
+  roles: string;
+  source: string;
+  intent?: string;
+  parseConf: number;
+  matchedTokens: number;
+  minFid: number;
+  residual: number;
+  repairs: number;
+  abstained: boolean;
+  kbKey: string;
+  kbValue: string;
+  kbSim: number;
+  error?: string;
+}
+
+export interface ThoughtSpeakTestResponse {
+  ok: boolean;
+  op: string;
+  zeroShotEmPct: number;
+  slipSemOkPct: number;
+  repairs: number;
+  maxResidual: number;
+  usPerToken: number;
+  sampleRepair: string;
+  error?: string;
+}
+
+export interface BrocaMonitorTestResponse {
+  ok: boolean;
+  op: string;
+  eta: number;
+  noMonHallucPct: number;
+  monExactPct: number;
+  monAbstainPct: number;
+  monHallucPct: number;
+  error?: string;
+}
+
+export interface NeuralConceptTestResponse {
+  ok: boolean;
+  op: string;
+  preMeanFacetPct: number;
+  postMeanFacetPct: number;
+  actionAccPct: number;
+  updates: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface LmCoherenceTestResponse {
+  ok: boolean;
+  op: string;
+  ambigSteerExactPct: number;
+  adjRepeatPct: number;
+  vocabSize: number;
+  error?: string;
+}
+
+export interface SsmLmTrainResponse {
+  ok: boolean;
+  op: string;
+  loss: number;
+  lmVocabSize: number;
+  lmSeqsTrained: number;
+  lexiconSize: number;
+  error?: string;
+}
+
+export interface SsmLmCompleteResponse {
+  ok: boolean;
+  op: string;
+  prompt: string;
+  completion: string;
+  topProb: number;
+  lmVocabSize: number;
   error?: string;
 }
 

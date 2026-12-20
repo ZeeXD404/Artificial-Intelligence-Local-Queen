@@ -1,17 +1,24 @@
 import { useState } from "react";
-import { Activity, ArrowRight, BookOpen, CheckCircle2, Cpu, Database, GitBranch, Layers, ShieldAlert, Trash2 } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, CheckCircle2, Cpu, Database, GitBranch, Layers, MessageSquare, ShieldAlert, Trash2 } from "lucide-react";
 import type {
   BrainState,
+  BrocaMonitorTestResponse,
   FhrrTestResponse,
   IngestKnowledgeResponse,
   Int4TestResponse,
   KnowledgeQueryResponse,
+  LmCoherenceTestResponse,
   MicrocortexTestResponse,
+  NeuralConceptTestResponse,
   ProofResult,
   ReasonOpResponse,
   SdmTestResponse,
+  SsmLmCompleteResponse,
+  SsmLmTrainResponse,
   SsmTestResponse,
   TernaryTestResponse,
+  ThinkSpeakResponse,
+  ThoughtSpeakTestResponse,
 } from "../types";
 
 interface ReasoningLabViewProps {
@@ -49,6 +56,16 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const [kbVal, setKbVal] = useState("");
   const [kbQuery, setKbQuery] = useState("");
   const [kbResult, setKbResult] = useState<KnowledgeQueryResponse | null>(null);
+  const [thinkPrompt, setThinkPrompt] = useState("");
+  const [thinkResult, setThinkResult] = useState<ThinkSpeakResponse | null>(null);
+  const [tsResult, setTsResult] = useState<ThoughtSpeakTestResponse | null>(null);
+  const [bmEta, setBmEta] = useState("1.2");
+  const [bmResult, setBmResult] = useState<BrocaMonitorTestResponse | null>(null);
+  const [ncResult, setNcResult] = useState<NeuralConceptTestResponse | null>(null);
+  const [lmCohResult, setLmCohResult] = useState<LmCoherenceTestResponse | null>(null);
+  const [lmTrainText, setLmTrainText] = useState("");
+  const [lmPrompt, setLmPrompt] = useState("");
+  const [lmComplete, setLmComplete] = useState<SsmLmCompleteResponse | null>(null);
   const [lastQuery, setLastQuery] = useState<ProofResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -336,6 +353,166 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
     }
   };
 
+  const handleThinkSpeak = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "think_speak", text: thinkPrompt.trim() }),
+      });
+      const data = (await res.json()) as ThinkSpeakResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Gagal merakit kalimat");
+      setThinkResult(data);
+      await onRefresh();
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan Broca-Wernicke" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleThoughtSpeakTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "thought_speak_test" }),
+      });
+      const data = (await res.json()) as ThoughtSpeakTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji Zero-Shot OOV gagal");
+      setTsResult(data);
+      setMsg({
+        kind: "ok",
+        text: `Uji Broca-Wernicke OOV: Exact=${data.zeroShotEmPct.toFixed(1)}%, Slip-SemOK=${data.slipSemOkPct.toFixed(1)}%, repairs=${data.repairs}, ${data.usPerToken.toFixed(2)} µs/tok`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji Broca-Wernicke" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBrocaMonitorTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "broca_monitor_test", eta: Number(bmEta) || 1.0 }),
+      });
+      const data = (await res.json()) as BrocaMonitorTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji self-monitor gagal");
+      setBmResult(data);
+      setMsg({
+        kind: "ok",
+        text: `Self-Monitor (eta=${data.eta.toFixed(2)}): NoMon Halluc=${data.noMonHallucPct.toFixed(1)}% → Monitor Halluc=${data.monHallucPct.toFixed(1)}% (Exact=${data.monExactPct.toFixed(1)}%, Abstain=${data.monAbstainPct.toFixed(1)}%)`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji self-monitor" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleNeuralConceptTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "neural_concept_test" }),
+      });
+      const data = (await res.json()) as NeuralConceptTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji NeuralConceptualizer gagal");
+      setNcResult(data);
+      setMsg({
+        kind: "ok",
+        text: `Uji Dendritic NMDA+DFA: Pre ${data.preMeanFacetPct.toFixed(1)}% → Post ${data.postMeanFacetPct.toFixed(1)}% (Action=${data.actionAccPct.toFixed(1)}%)`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji NeuralConceptualizer" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLmCoherenceTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "lm_coherence_test" }),
+      });
+      const data = (await res.json()) as LmCoherenceTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji koherensi SelSSM-2L gagal");
+      setLmCohResult(data);
+      setMsg({
+        kind: "ok",
+        text: `Uji SelSSM-2L + ALIF: AmbigSteer=${data.ambigSteerExactPct.toFixed(1)}%, AdjRepeat=${data.adjRepeatPct.toFixed(2)}% (vocab=${data.vocabSize})`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji koherensi LM" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLmTrain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lmTrainText.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "ssm_lm_train", text: lmTrainText.trim(), epochs: 6 }),
+      });
+      const data = (await res.json()) as SsmLmTrainResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Gagal melatih LM");
+      await onRefresh();
+      setMsg({
+        kind: "ok",
+        text: `SelSSM-2L dilatih: loss=${data.loss.toFixed(4)}, vocab=${data.lmVocabSize}, seq=${data.lmSeqsTrained}`,
+      });
+      setLmTrainText("");
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal melatih SelSSM-2L" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLmComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "ssm_lm_complete", text: lmPrompt.trim(), maxNew: 8 }),
+      });
+      const data = (await res.json()) as SsmLmCompleteResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Gagal menyelesaikan kalimat");
+      setLmComplete(data);
+      await onRefresh();
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan SelSSM-2L" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClear = async () => {
     const data = await postReason({ op: "clear_knowledge" });
     if (data) {
@@ -352,11 +529,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Arsitektur {arch?.version ?? "LIVEBR10"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
+              Arsitektur {arch?.version ?? "LIVEBR12"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "265.126 neuron nyata"} ·{" "}
-              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "38,92 juta sinaps"} · SelectiveSSM (O(1)) + FHRR Depth-6 + 3-Timescale e-prop + Amygdala ({arch?.amygdalaMode === 0 ? "off" : arch?.amygdalaMode === 2 ? "always" : "NE-gated"}).
+              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "266.278 neuron nyata"} ·{" "}
+              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "39,12 juta sinaps"} · Dense D=512 FHRR + Dendritic NMDA+DFA Conceptualizer + Thought-Cond SelSSM-2L + ALIF + INT4/INT8/Ternary/SDM.
             </p>
           </div>
           <div className="font-mono text-xs tabular-nums text-slate-700">
@@ -1064,6 +1241,188 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                       {fhrrResult.exactHits}/{fhrrResult.depth} ({fhrrResult.accPct.toFixed(1)}%)
                     </div>
                     <div className="mt-0.5 text-[11px] text-slate-600">minSim={fhrrResult.minSim.toFixed(3)}</div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <MessageSquare className="h-4 w-4 text-cyan-600" />
+                  Broca-Wernicke (Pikiran → Kata per Kata) &amp; SelSSM-2L
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Dense D={state.brocaWernicke?.thoughtDims ?? 512} FHRR ({state.brocaWernicke?.roles ?? 8} peran kortikal, tanpa pemotongan band) · leksikon {state.brocaWernicke?.lexiconSize ?? 0} kata · LM vocab {state.brocaWernicke?.lmVocabSize ?? 0} ({state.brocaWernicke?.lmSeqsTrained ?? 0} seq) · Konseptual {state.brocaWernicke?.conceptualizerUpdates ?? 0}x (EMA {((state.brocaWernicke?.conceptualizerAccEma ?? 0) * 100).toFixed(1)}%).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleThoughtSpeakTest()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Uji OOV+Slip
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleNeuralConceptTest()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji Konseptual
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleLmCoherenceTest()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji Koherensi LM
+                </button>
+                <select
+                  value={bmEta}
+                  onChange={(e) => setBmEta(e.target.value)}
+                  className="rounded-md border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                >
+                  <option value="0.7">η=0.7</option>
+                  <option value="1.2">η=1.2</option>
+                  <option value="1.6">η=1.6</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleBrocaMonitorTest()}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                >
+                  Uji Monitor
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleThinkSpeak} className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
+              <input
+                value={thinkPrompt}
+                onChange={(e) => setThinkPrompt(e.target.value)}
+                placeholder="Kosongkan utk pikiran tubuh saat ini, atau ketik mis. 'tumbuhan cahaya matahari' / typo 'bahayaa'..."
+                className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-md bg-cyan-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+              >
+                Berpikir &amp; Ucap
+              </button>
+            </form>
+
+            {thinkResult && (
+              <div className="mt-3 rounded-md border border-cyan-200 bg-cyan-50/50 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-600">
+                  <span>
+                    intent={thinkResult.intent ?? state.brocaWernicke?.lastIntent ?? "-"} · sumber={thinkResult.source} · fid={thinkResult.minFid.toFixed(2)} · res={thinkResult.residual.toFixed(2)} · repair={thinkResult.repairs}
+                  </span>
+                  {thinkResult.abstained && <span className="font-semibold text-amber-700">ragu/ditahan</span>}
+                </div>
+                <p className="mt-1.5 text-sm font-medium text-slate-900">“{thinkResult.text || "(tidak yakin — abstain)"}”</p>
+                <div className="mt-1 font-mono text-[10px] text-slate-500">{thinkResult.roles}</div>
+                {thinkResult.kbKey && (
+                  <div className="mt-1.5 border-t border-cyan-200/70 pt-1.5 text-[11px] text-slate-700">
+                    Memori INT4 ({thinkResult.kbKey}, sim={thinkResult.kbSim.toFixed(2)}): {thinkResult.kbValue}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 grid grid-cols-1 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-2">
+              <form onSubmit={handleLmTrain} className="flex items-center gap-2">
+                <input
+                  value={lmTrainText}
+                  onChange={(e) => setLmTrainText(e.target.value)}
+                  placeholder="Latih SelSSM-2L kalimat bebas..."
+                  className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !lmTrainText.trim()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Latih
+                </button>
+              </form>
+              <form onSubmit={handleLmComplete} className="flex items-center gap-2">
+                <input
+                  value={lmPrompt}
+                  onChange={(e) => setLmPrompt(e.target.value)}
+                  placeholder="Awalan utk dilanjutkan SelSSM-2L..."
+                  className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Lanjut
+                </button>
+              </form>
+            </div>
+
+            {lmComplete && (
+              <div className="mt-2.5 rounded-md border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
+                <span className="text-slate-500">{lmComplete.prompt} →</span>{" "}
+                <span className="font-semibold text-slate-900">{lmComplete.completion || "(vocab belum cukup)"}</span>{" "}
+                <span className="text-slate-500">(p={lmComplete.topProb.toFixed(2)})</span>
+              </div>
+            )}
+
+            {(tsResult || bmResult || ncResult || lmCohResult) && (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 font-mono text-xs tabular-nums">
+                {tsResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">Zero-Shot OOV + Slip Self-Repair</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-700">
+                      EM {tsResult.zeroShotEmPct.toFixed(1)}% · SemOK {tsResult.slipSemOkPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      {tsResult.usPerToken.toFixed(2)} µs/tok · maxRes={tsResult.maxResidual.toFixed(2)}
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-700">“{tsResult.sampleRepair}”</div>
+                  </div>
+                )}
+                {bmResult && (
+                  <div className="rounded-md border border-cyan-200 bg-cyan-50/50 p-3">
+                    <div className="font-sans text-slate-600">Self-Monitor Ablasi (η={bmResult.eta.toFixed(2)})</div>
+                    <div className="mt-1 text-sm font-bold text-slate-900">
+                      Halusinasi: {bmResult.noMonHallucPct.toFixed(1)}% → {bmResult.monHallucPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Exact={bmResult.monExactPct.toFixed(1)}% · Abstain={bmResult.monAbstainPct.toFixed(1)}%
+                    </div>
+                  </div>
+                )}
+                {ncResult && (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50/50 p-3">
+                    <div className="font-sans text-slate-600">Dendritic NMDA + DFA Conceptualizer</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-800">
+                      Pre {ncResult.preMeanFacetPct.toFixed(1)}% → Post {ncResult.postMeanFacetPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      ActionAcc={ncResult.actionAccPct.toFixed(1)}% · {ncResult.updates} upd · {(ncResult.stateBytes / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                )}
+                {lmCohResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">Thought-Cond SelSSM-2L + ALIF</div>
+                    <div className="mt-1 text-sm font-bold text-slate-900">
+                      AmbigSteer {lmCohResult.ambigSteerExactPct.toFixed(1)}% · AdjRep {lmCohResult.adjRepeatPct.toFixed(2)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      LM Vocab={lmCohResult.vocabSize} (prefix ambiguity + refraktori leksikal)
+                    </div>
                   </div>
                 )}
               </div>

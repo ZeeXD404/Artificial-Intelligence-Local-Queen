@@ -423,6 +423,54 @@ async function bootstrap() {
         res.json(data);
         return;
       }
+      if (op === "think_speak") {
+        const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 300) : "";
+        const data = await bridge.send({ cmd: "reason_op", op, text });
+        res.json(data);
+        return;
+      }
+      if (op === "thought_speak_test") {
+        const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      if (op === "broca_monitor_test") {
+        const rawEta = Number(req.body?.eta ?? 1.2);
+        const eta = Number.isFinite(rawEta) ? Math.max(0, Math.min(2.0, rawEta)) : 1.2;
+        const data = await bridge.send({ cmd: "reason_op", op, eta });
+        res.json(data);
+        return;
+      }
+      if (op === "neural_concept_test") {
+        const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      if (op === "lm_coherence_test") {
+        const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      if (op === "ssm_lm_train") {
+        const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 400) : "";
+        if (!text) {
+          res.status(400).json({ ok: false, error: "Isi kalimat bahasa Indonesia untuk melatih LM." });
+          return;
+        }
+        const rawEpochs = Math.round(Number(req.body?.epochs ?? 6));
+        const epochs = Number.isFinite(rawEpochs) ? Math.max(1, Math.min(12, rawEpochs)) : 6;
+        const data = await bridge.send({ cmd: "reason_op", op, text, epochs });
+        res.json(data);
+        return;
+      }
+      if (op === "ssm_lm_complete") {
+        const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 200) : "";
+        const rawMax = Math.round(Number(req.body?.maxNew ?? 8));
+        const maxNew = Number.isFinite(rawMax) ? Math.max(1, Math.min(16, rawMax)) : 8;
+        const data = await bridge.send({ cmd: "reason_op", op, text, maxNew });
+        res.json(data);
+        return;
+      }
       if (op === "clear_knowledge") {
         const data = await bridge.send({ cmd: "reason_op", op });
         res.json(data);
