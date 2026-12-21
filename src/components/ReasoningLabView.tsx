@@ -4,10 +4,15 @@ import type {
   AbduceObserveResponse,
   AnalogySolveResponse,
   AnalogyTestResponse,
+  BgCanTestResponse,
   BrainState,
   BrocaMonitorTestResponse,
+  CounterfactualQueryResponse,
   CreativeBlendResponse,
+  DoCalculusTestResponse,
+  DoQueryResponse,
   FhrrTestResponse,
+  HierPcKuramotoTestResponse,
   IngestKnowledgeResponse,
   Int4TestResponse,
   KnowledgeQueryResponse,
@@ -18,6 +23,7 @@ import type {
   ProofResult,
   ReasonOpResponse,
   SdmTestResponse,
+  SelSsm3TestResponse,
   SsmLmCompleteResponse,
   SsmLmTrainResponse,
   SsmTestResponse,
@@ -25,6 +31,7 @@ import type {
   TheoryTestResponse,
   ThinkSpeakResponse,
   ThoughtSpeakTestResponse,
+  Titans128TestResponse,
   TitansTestResponse,
 } from "../types";
 
@@ -47,17 +54,17 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const [qGoalNeg, setQGoalNeg] = useState(false);
   const [qMaxDepth, setQMaxDepth] = useState("8");
 
-  const [sdmItems, setSdmItems] = useState("1024");
+  const [sdmItems, setSdmItems] = useState("2048");
   const [sdmResult, setSdmResult] = useState<SdmTestResponse | null>(null);
-  const [mcItems, setMcItems] = useState("10000");
+  const [mcItems, setMcItems] = useState("25000");
   const [mcResult, setMcResult] = useState<MicrocortexTestResponse | null>(null);
-  const [tcItems, setTcItems] = useState("15000");
+  const [tcItems, setTcItems] = useState("50000");
   const [tcResult, setTcResult] = useState<TernaryTestResponse | null>(null);
   const [ssmDelay, setSsmDelay] = useState("512");
   const [ssmResult, setSsmResult] = useState<SsmTestResponse | null>(null);
   const [fhrrDepth, setFhrrDepth] = useState("6");
   const [fhrrResult, setFhrrResult] = useState<FhrrTestResponse | null>(null);
-  const [int4Items, setInt4Items] = useState("10000");
+  const [int4Items, setInt4Items] = useState("25000");
   const [int4Result, setInt4Result] = useState<Int4TestResponse | null>(null);
   const [kbKey, setKbKey] = useState("");
   const [kbVal, setKbVal] = useState("");
@@ -77,6 +84,21 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const [analogyTestResult, setAnalogyTestResult] = useState<AnalogyTestResponse | null>(null);
   const [theoryTestResult, setTheoryTestResult] = useState<TheoryTestResponse | null>(null);
   const [morphemeTestResult, setMorphemeTestResult] = useState<MorphemeTestResponse | null>(null);
+  const [hierPcResult, setHierPcResult] = useState<HierPcKuramotoTestResponse | null>(null);
+  const [bgCanResult, setBgCanResult] = useState<BgCanTestResponse | null>(null);
+  const [doCalcResult, setDoCalcResult] = useState<DoCalculusTestResponse | null>(null);
+  const [titans128Result, setTitans128Result] = useState<Titans128TestResponse | null>(null);
+  const [selSsm3Result, setSelSsm3Result] = useState<SelSsm3TestResponse | null>(null);
+  const [doX, setDoX] = useState("");
+  const [doY, setDoY] = useState("");
+  const [doXVal, setDoXVal] = useState(true);
+  const [doQueryRes, setDoQueryRes] = useState<DoQueryResponse | null>(null);
+  const [cfOn, setCfOn] = useState("");
+  const [cfOff, setCfOff] = useState("");
+  const [cfPred, setCfPred] = useState("");
+  const [cfVal, setCfVal] = useState(true);
+  const [cfTarget, setCfTarget] = useState("");
+  const [cfRes, setCfRes] = useState<CounterfactualQueryResponse | null>(null);
   const [anA, setAnA] = useState("");
   const [anB, setAnB] = useState("");
   const [anC, setAnC] = useState("");
@@ -99,7 +121,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const proof = lastQuery ?? reasoning?.lastProof ?? null;
 
   const stateMb = arch ? arch.stateBytes / (1024 * 1024) : 0;
-  const budgetMb = arch ? arch.budgetBytes / (1024 * 1024) : 90;
+  const budgetMb = arch ? arch.budgetBytes / (1024 * 1024) : 250;
   const budgetPct = Math.min(100, (stateMb / budgetMb) * 100);
 
   const postReason = async (body: Record<string, unknown>) => {
@@ -195,26 +217,26 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   };
 
   const handleSdmTest = async () => {
-    const items = Math.max(16, Math.min(2048, Number(sdmItems) || 1024));
+    const items = Math.max(16, Math.min(4096, Number(sdmItems) || 2048));
     const data = await postReason({ op: "sdm_test", items });
     if (data) {
       setSdmResult(data as SdmTestResponse);
       setMsg({
         kind: "ok",
-        text: `Uji SDM-1024 (${data.items} item): Recall ${data.recallPct.toFixed(2)}%, Overwrite ${data.overwritePct.toFixed(2)}%, ${data.avgWriteUs.toFixed(2)} µs/write`,
+        text: `Uji SDM-2048 (${data.items} item): Recall ${data.recallPct.toFixed(2)}%, Overwrite ${data.overwritePct.toFixed(2)}%, ${data.avgWriteUs.toFixed(2)} µs/write`,
       });
     }
   };
 
   const handleMicrocortexTest = async () => {
-    const items = Math.max(100, Math.min(30000, Number(mcItems) || 10000));
+    const items = Math.max(100, Math.min(60000, Number(mcItems) || 25000));
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch("/api/brain/reason", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "microcortex_test", items, probes: 16 }),
+        body: JSON.stringify({ op: "microcortex_test", items, probes: 24 }),
       });
       const data = (await res.json()) as MicrocortexTestResponse;
       if (!res.ok || !data.ok) throw new Error(data.error || "Uji microcolumn gagal");
@@ -231,14 +253,14 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   };
 
   const handleTernaryTest = async () => {
-    const items = Math.max(100, Math.min(30000, Number(tcItems) || 15000));
+    const items = Math.max(100, Math.min(80000, Number(tcItems) || 50000));
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch("/api/brain/reason", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "ternary_test", items, probes: 32 }),
+        body: JSON.stringify({ op: "ternary_test", items, probes: 48 }),
       });
       const data = (await res.json()) as TernaryTestResponse;
       if (!res.ok || !data.ok) throw new Error(data.error || "Uji ternary bitplane gagal");
@@ -303,7 +325,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   };
 
   const handleInt4Test = async () => {
-    const items = Math.max(100, Math.min(20000, Number(int4Items) || 10000));
+    const items = Math.max(100, Math.min(60000, Number(int4Items) || 25000));
     setBusy(true);
     setMsg(null);
     try {
@@ -475,11 +497,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         body: JSON.stringify({ op: "lm_coherence_test" }),
       });
       const data = (await res.json()) as LmCoherenceTestResponse;
-      if (!res.ok || !data.ok) throw new Error(data.error || "Uji koherensi SelSSM-2L gagal");
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji koherensi SelSSM-3L gagal");
       setLmCohResult(data);
       setMsg({
         kind: "ok",
-        text: `Uji SelSSM-2L + ALIF: AmbigSteer=${data.ambigSteerExactPct.toFixed(1)}%, AdjRepeat=${data.adjRepeatPct.toFixed(2)}% (vocab=${data.vocabSize})`,
+        text: `Uji SelSSM-3L + ALIF: AmbigSteer=${data.ambigSteerExactPct.toFixed(1)}%, AdjRepeat=${data.adjRepeatPct.toFixed(2)}% (vocab=${data.vocabSize})`,
       });
     } catch (err) {
       setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji koherensi LM" });
@@ -504,11 +526,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
       await onRefresh();
       setMsg({
         kind: "ok",
-        text: `SelSSM-2L dilatih: loss=${data.loss.toFixed(4)}, vocab=${data.lmVocabSize}, seq=${data.lmSeqsTrained}`,
+        text: `SelSSM-3L dilatih: loss=${data.loss.toFixed(4)}, vocab=${data.lmVocabSize}, seq=${data.lmSeqsTrained}`,
       });
       setLmTrainText("");
     } catch (err) {
-      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal melatih SelSSM-2L" });
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal melatih SelSSM-3L" });
     } finally {
       setBusy(false);
     }
@@ -529,7 +551,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
       setLmComplete(data);
       await onRefresh();
     } catch (err) {
-      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan SelSSM-2L" });
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan SelSSM-3L" });
     } finally {
       setBusy(false);
     }
@@ -698,6 +720,172 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
     }
   };
 
+  const handleHierPcTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "hierpc_kuramoto_test" }),
+      });
+      const data = (await res.json()) as HierPcKuramotoTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R33A gagal");
+      setHierPcResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R33A HierPC+AGMP+Kuramoto: Retensi=${data.retentionPct.toFixed(1)}%, R_coh=${data.kuramotoCoherentR.toFixed(3)} vs R_chi=${data.kuramotoChimericR.toFixed(3)}`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R33A" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBgCanTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "bg_can_test" }),
+      });
+      const data = (await res.json()) as BgCanTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R33B gagal");
+      setBgCanResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R33B BG+5-HT+CAN(${data.mapSize}×${data.mapSize}): CAN Err=${data.canMeanError.toFixed(3)}, Go=${data.bgGo.toFixed(2)}, γ=${data.fiveHtHorizon.toFixed(3)}`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R33B" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDoCalculusTest = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "do_calculus_test" }),
+      });
+      const data = (await res.json()) as DoCalculusTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R33E gagal");
+      setDoCalcResult(data);
+      setMsg({
+        kind: "ok",
+        text: `R33E Do-Calculus: P(obs|X=1)=${data.pObsTrue.toFixed(2)} vs P(do(X=1))=${data.pDoTrue.toFixed(2)}, ACE=${data.ace.toFixed(3)}, Simpson=${data.simpsonReversed ? "TERDETEKSI" : "normal"}`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji R33E" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTitans128Test = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "titans128_test" }),
+      });
+      const data = (await res.json()) as Titans128TestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R33D Titans-128T gagal");
+      setTitans128Result(data);
+      setMsg({
+        kind: "ok",
+        text: `R33D Titans 128-Turn (${data.entities} ent): Recall=${data.recall128TPct.toFixed(1)}%, Koreksi=${data.correctionOverwritePct.toFixed(1)}%, Nuansa=${data.nuanceAccPct.toFixed(1)}%`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji Titans 128T" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelSsm3Test = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "selssm3_test" }),
+      });
+      const data = (await res.json()) as SelSsm3TestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji R33D SelSSM-3L gagal");
+      setSelSsm3Result(data);
+      setMsg({
+        kind: "ok",
+        text: `R33D SelSSM-${data.layers}L (${data.hiddenDim}h/${data.thoughtDim}t): Steer=${data.steerExactPct.toFixed(1)}%, AdjRep=${data.adjRepeatPct.toFixed(2)}%`,
+      });
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji SelSSM-3L" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDoQuery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!doX.trim() || !doY.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "do_query", x: doX.trim(), y: doY.trim(), xVal: doXVal }),
+      });
+      const data = (await res.json()) as DoQueryResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Kueri Pearl do() gagal");
+      setDoQueryRes(data);
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan kueri Pearl do()" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCounterfactualQuery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cfPred.trim() || !cfTarget.trim()) return;
+    const factualOn = cfOn.split(",").map((s) => s.trim()).filter(Boolean);
+    const factualOff = cfOff.split(",").map((s) => s.trim()).filter(Boolean);
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/brain/reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "counterfactual_query",
+          factualOn,
+          factualOff,
+          doPred: cfPred.trim(),
+          doVal: cfVal,
+          target: cfTarget.trim(),
+        }),
+      });
+      const data = (await res.json()) as CounterfactualQueryResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Kueri kontrafaktual gagal");
+      setCfRes(data);
+    } catch (err) {
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan kueri kontrafaktual" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClear = async () => {
     const data = await postReason({ op: "clear_knowledge" });
     if (data) {
@@ -706,7 +894,9 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
       setAbduceResult(null);
       setAnalogyResult(null);
       setBlendResult(null);
-      setMsg({ kind: "ok", text: "Aturan, fakta, episode teori, SDM-1024, INT8 Microcortex, Ternary, INT4 Bank, dan SelectiveSSM dikosongkan." });
+      setDoQueryRes(null);
+      setCfRes(null);
+      setMsg({ kind: "ok", text: "Aturan, fakta, episode teori, SDM-2048, INT8 Microcortex, Ternary, INT4 Bank, dan SelectiveSSM dikosongkan." });
     }
   };
 
@@ -717,11 +907,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Arsitektur {arch?.version ?? "LIVEBR13"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
+              Arsitektur {arch?.version ?? "LIVEBR14"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "266.278 neuron nyata"} ·{" "}
-              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "39,12 juta sinaps"} · Titans O(1) Discourse + GNW Nuance + DMN FHRR Analogy + Episodic Popperian Theory + Morphemic + 3-Col Voting.
+              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "1.057.939 neuron nyata"} ·{" "}
+              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "146+ juta sinaps"} · HierPC Z1-Z2-Z3 + Kuramoto + Astrocyte AGMP + BG/5-HT/CAN-20 + Pearl Do-Calculus + Titans-24 & SelSSM-3L.
             </p>
           </div>
           <div className="font-mono text-xs tabular-nums text-slate-700">
@@ -738,28 +928,28 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
 
         <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 lg:grid-cols-8 font-mono tabular-nums">
           <div>
-            <div className="font-sans text-slate-500">Kolom ALIF</div>
+            <div className="font-sans text-slate-500">HierPC Z1-Z2-Z3</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              Z1={arch?.z1Dim ?? 512} · Z2={arch?.z2Dim ?? 96}
+              {arch?.z1Dim ?? 640}·{arch?.z2Dim ?? 160}·{arch?.z3Dim ?? 96}
             </div>
           </div>
           <div>
             <div className="font-sans text-slate-500">DrDAM + Dendrit</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              H={arch?.hDim ?? 1536} · B{arch?.activeBranch ?? 0}/{arch?.dendriteBranches ?? 4}
+              H={arch?.hDim ?? 2048} · B{arch?.activeBranch ?? 0}/{arch?.dendriteBranches ?? 4}
             </div>
           </div>
           <div>
             <div className="font-sans text-slate-500">INT8 Micro</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {mem?.microcortexStored ?? 0}/{(mem?.microcortexCap ?? 65536).toLocaleString("id-ID")}
+              {mem?.microcortexStored ?? 0}/{(mem?.microcortexCap ?? 262144).toLocaleString("id-ID")}
             </div>
             <div className="text-[10px] text-slate-500">q={mem?.microcortexQueries ?? 0}</div>
           </div>
           <div>
             <div className="font-sans text-slate-500">Ternary 2b</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {mem?.ternaryStored ?? 0}/{(mem?.ternaryCap ?? 131072).toLocaleString("id-ID")}
+              {mem?.ternaryStored ?? 0}/{(mem?.ternaryCap ?? 524288).toLocaleString("id-ID")}
             </div>
             <div className="text-[10px] text-slate-500">q={mem?.ternaryQueries ?? 0}</div>
           </div>
@@ -773,14 +963,14 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
           <div>
             <div className="font-sans text-slate-500">SelectiveSSM</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {((mem?.ssmBytes ?? 12800) / 1024).toFixed(1)} KB
+              {((mem?.ssmBytes ?? 33792) / 1024).toFixed(1)} KB
             </div>
             <div className="text-[10px] text-slate-500">step={mem?.ssmSteps ?? 0}</div>
           </div>
           <div>
-            <div className="font-sans text-slate-500">SDM-1024</div>
+            <div className="font-sans text-slate-500">SDM-{mem?.sdmSlots ?? 2048}</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {mem ? `${mem.activeSlots}/${mem.sdmSlots}` : "0/1024"}
+              {mem ? `${mem.activeSlots}/${mem.sdmSlots}` : "0/2048"}
             </div>
             <div className="text-[10px] text-slate-500">q={mem?.totalQueries ?? 0}</div>
           </div>
@@ -825,7 +1015,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            Aturan ditulis ke graf kausal, slot FHRR ber-permutasi kedalaman, dan bank SDM-1024 yang juga di-query balik saat penalaran. Gunakan <span className="font-mono text-slate-700">itu</span> / <span className="font-mono text-slate-700">tadi</span> untuk merujuk entitas terakhir ({reasoning?.anaphoraRef ? <span className="font-mono font-semibold text-slate-900">{reasoning.anaphoraRef}</span> : "belum ada"}).
+            Aturan ditulis ke graf kausal, slot FHRR ber-permutasi kedalaman, dan bank SDM-2048 yang juga di-query balik saat penalaran. Gunakan <span className="font-mono text-slate-700">itu</span> / <span className="font-mono text-slate-700">tadi</span> untuk merujuk entitas terakhir ({reasoning?.anaphoraRef ? <span className="font-mono font-semibold text-slate-900">{reasoning.anaphoraRef}</span> : "belum ada"}).
           </p>
 
           <form onSubmit={handleTeachRule} className="space-y-3 border-t border-slate-100 pt-4">
@@ -1049,10 +1239,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <Database className="h-4 w-4 text-cyan-600" />
-                  Uji Langsung Memori Sparse Delta (SDM-1024)
+                  Uji Langsung Memori Sparse Delta (SDM-{mem?.sdmSlots ?? 2048})
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Menguji penulisan asosiatif O(1), pemanggilan kembali Recall@1, dan penimpaan nilai (overwrite) langsung pada mesin C++ tanpa Transformer.
+                  Menguji penulisan asosiatif O(1) (32 MB), pemanggilan kembali Recall@1, dan penimpaan nilai (overwrite) langsung pada mesin C++ tanpa Transformer.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1061,10 +1251,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   onChange={(e) => setSdmItems(e.target.value)}
                   className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <option value="256">256 item</option>
                   <option value="512">512 item</option>
                   <option value="1024">1024 item</option>
                   <option value="2048">2048 item</option>
+                  <option value="4096">4096 item</option>
                 </select>
                 <button
                   type="button"
@@ -1089,13 +1279,13 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <div className="font-sans text-slate-500">Bank Aktif</div>
                 <div className="mt-0.5 font-semibold text-slate-900">
-                  {mem?.activeSlots ?? 0} / {mem?.sdmSlots ?? 1024}
+                  {mem?.activeSlots ?? 0} / {mem?.sdmSlots ?? 2048}
                 </div>
               </div>
               <div>
                 <div className="font-sans text-slate-500">Ukuran SDM</div>
                 <div className="mt-0.5 font-semibold text-slate-900">
-                  {((mem?.sdmBytes ?? 4194304) / (1024 * 1024)).toFixed(2)} MB
+                  {((mem?.sdmBytes ?? 33554432) / (1024 * 1024)).toFixed(2)} MB
                 </div>
               </div>
             </div>
@@ -1123,7 +1313,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 <div>
                   <div className="font-sans text-slate-600">Slot Terpakai</div>
                   <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {sdmResult.activeSlots} / {mem?.sdmSlots ?? 1024}
+                    {sdmResult.activeSlots} / {mem?.sdmSlots ?? 2048}
                   </div>
                 </div>
               </div>
@@ -1135,10 +1325,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <Cpu className="h-4 w-4 text-cyan-600" />
-                  Uji INT8 Microcolumn Cortex (65.536 Neuron Nyata)
+                  Uji INT8 Microcolumn Cortex ({(arch?.microcortexNeurons ?? 262144).toLocaleString("id-ID")} Neuron Nyata)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  512 mikrokolom × 128 neuron INT8 × 128 dimensi (8,39 juta sinaps dalam 8,38 MB RAM). Menulis engram nyata dengan kuantisasi baris & pencarian cepat probe-16.
+                  1.024 mikrokolom × 256 neuron INT8 × 128 dimensi (33,69 juta sinaps dalam 33,63 MB RAM). Menulis engram nyata dengan kuantisasi baris &amp; pencarian cepat probe-24.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1147,9 +1337,9 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   onChange={(e) => setMcItems(e.target.value)}
                   className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <option value="5000">5.000 pola</option>
                   <option value="10000">10.000 pola</option>
-                  <option value="20000">20.000 pola</option>
+                  <option value="25000">25.000 pola</option>
+                  <option value="50000">50.000 pola</option>
                 </select>
                 <button
                   type="button"
@@ -1197,10 +1387,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <Layers className="h-4 w-4 text-cyan-600" />
-                  Uji 2-Bit Ternary Bitplane Cortex (131.072 Neuron Nyata)
+                  Uji 2-Bit Ternary Bitplane Cortex ({(arch?.ternaryNeurons ?? 524288).toLocaleString("id-ID")} Neuron Nyata)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Kernel bit-sliced <span className="font-mono">POPCOUNT</span> portabel (x86/ARM NEON/WASM), 16,84 juta sinaps dalam 4,26 MB RAM, terhubung closed-loop ke aksi & familiaritas episodik.
+                  Kernel bit-sliced <span className="font-mono">POPCOUNT</span> portabel (1.024×512 neuron), 67,24 juta sinaps dalam 17,03 MB RAM, terhubung closed-loop ke aksi &amp; familiaritas episodik.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1209,9 +1399,9 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   onChange={(e) => setTcItems(e.target.value)}
                   className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <option value="5000">5.000 pola</option>
                   <option value="15000">15.000 pola</option>
-                  <option value="30000">30.000 pola</option>
+                  <option value="50000">50.000 pola</option>
+                  <option value="75000">75.000 pola</option>
                 </select>
                 <button
                   type="button"
@@ -1259,10 +1449,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <BookOpen className="h-4 w-4 text-cyan-600" />
-                  Bank Pengetahuan Offline INT4 (65.536 Neuron · 4,35 MB)
+                  Bank Pengetahuan Offline INT4 ({(arch?.int4Neurons ?? 262144).toLocaleString("id-ID")} Neuron · 18,3 MB)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Simpan & cari pasangan konsep → penjelasan 100% lokal (char n-gram + token bag ke INT4 packed + SDM-1024 + SelectiveSSM).
+                  Simpan &amp; cari pasangan konsep → penjelasan 100% lokal (char n-gram + token bag ke INT4 packed + SDM-2048 + SelectiveSSM).
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1271,9 +1461,9 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   onChange={(e) => setInt4Items(e.target.value)}
                   className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <option value="5000">5.000 pola</option>
                   <option value="10000">10.000 pola</option>
-                  <option value="20000">20.000 pola</option>
+                  <option value="25000">25.000 pola</option>
+                  <option value="50000">50.000 pola</option>
                 </select>
                 <button
                   type="button"
@@ -1445,10 +1635,10 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <MessageSquare className="h-4 w-4 text-cyan-600" />
-                  Broca-Wernicke (Pikiran → Kata per Kata) &amp; SelSSM-2L
+                  Broca-Wernicke (Pikiran → Kata per Kata) &amp; SelSSM-3L
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Dense D={state.brocaWernicke?.thoughtDims ?? 512} FHRR ({state.brocaWernicke?.roles ?? 8} peran kortikal) · leksikon {state.brocaWernicke?.lexiconSize ?? 0} kata · LM vocab {state.brocaWernicke?.lmVocabSize ?? 0} ({state.brocaWernicke?.lmSeqsTrained ?? 0} seq) · Titans {state.brocaWernicke?.titansTurns ?? 0} turn ({state.brocaWernicke?.titansSlots ?? 0}/8 slot, nuansa={state.brocaWernicke?.titansLastNuance ?? "factual"}) · Konseptual {state.brocaWernicke?.conceptualizerUpdates ?? 0}x ({((state.brocaWernicke?.conceptualizerAccEma ?? 0) * 100).toFixed(1)}%).
+                  Dense D={state.brocaWernicke?.thoughtDims ?? 512} FHRR ({state.brocaWernicke?.roles ?? 8} peran kortikal) · leksikon {state.brocaWernicke?.lexiconSize ?? 0} kata · LM vocab {state.brocaWernicke?.lmVocabSize ?? 0} ({state.brocaWernicke?.lmSeqsTrained ?? 0} seq) · Titans {state.brocaWernicke?.titansTurns ?? 0} turn ({state.brocaWernicke?.titansSlots ?? 0}/{state.brocaWernicke?.titansMaxSlots ?? 24} slot, nuansa={state.brocaWernicke?.titansLastNuance ?? "factual"}) · Konseptual {state.brocaWernicke?.conceptualizerUpdates ?? 0}x ({((state.brocaWernicke?.conceptualizerAccEma ?? 0) * 100).toFixed(1)}%).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1535,7 +1725,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 <input
                   value={lmTrainText}
                   onChange={(e) => setLmTrainText(e.target.value)}
-                  placeholder="Latih SelSSM-2L kalimat bebas..."
+                  placeholder="Latih SelSSM-3L kalimat bebas..."
                   className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
                 />
                 <button
@@ -1550,7 +1740,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 <input
                   value={lmPrompt}
                   onChange={(e) => setLmPrompt(e.target.value)}
-                  placeholder="Awalan utk dilanjutkan SelSSM-2L..."
+                  placeholder="Awalan utk dilanjutkan SelSSM-3L..."
                   className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
                 />
                 <button
@@ -1598,7 +1788,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 )}
                 {ncResult && (
                   <div className="rounded-md border border-emerald-200 bg-emerald-50/50 p-3">
-                    <div className="font-sans text-slate-600">Dendritic NMDA + DFA Conceptualizer</div>
+                    <div className="font-sans text-slate-600">Dendritic NMDA + DFA + Astro AGMP</div>
                     <div className="mt-1 text-sm font-bold text-emerald-800">
                       Pre {ncResult.preMeanFacetPct.toFixed(1)}% → Post {ncResult.postMeanFacetPct.toFixed(1)}%
                     </div>
@@ -1609,7 +1799,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 )}
                 {lmCohResult && (
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                    <div className="font-sans text-slate-600">Thought-Cond SelSSM-2L + ALIF</div>
+                    <div className="font-sans text-slate-600">Thought-Cond SelSSM-3L + ALIF</div>
                     <div className="mt-1 text-sm font-bold text-slate-900">
                       AmbigSteer {lmCohResult.ambigSteerExactPct.toFixed(1)}% · AdjRep {lmCohResult.adjRepeatPct.toFixed(2)}%
                     </div>
@@ -1622,6 +1812,224 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
             )}
           </section>
 
+          {/* R33A-R33E Lab Breakthroughs (250 MB Cap) */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <FlaskConical className="h-4 w-4 text-cyan-600" />
+                  Terobosan Lab R33A–R33E (HierPC Z3 · Kuramoto · BG/CAN-20 · Do-Calculus · Titans-128T · SelSSM-3L)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Uji langsung terobosan lintas-ilmu skala 250 MB (&gt;1,05 juta neuron nyata) tanpa Transformer atau template.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleHierPcTest()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Uji R33A HierPC+AGMP
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleBgCanTest()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji R33B BG+CAN20
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDoCalculusTest()}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                >
+                  Uji R33E Do-Calculus
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTitans128Test()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji R33D Titans-128T
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSelSsm3Test()}
+                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Uji R33D SelSSM-3L
+                </button>
+              </div>
+            </div>
+
+            {(hierPcResult || bgCanResult || doCalcResult || titans128Result || selSsm3Result) && (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 font-mono text-xs tabular-nums">
+                {hierPcResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">R33A · HierPC Z3 + Astrocyte AGMP + Kuramoto</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-700">
+                      Retensi {hierPcResult.retentionPct.toFixed(1)}% · R_coh={hierPcResult.kuramotoCoherentR.toFixed(3)} / R_chi={hierPcResult.kuramotoChimericR.toFixed(3)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      MSE {hierPcResult.msePre.toFixed(4)} → {hierPcResult.msePost.toFixed(4)} · AstroCa={hierPcResult.astroMean.toFixed(3)} · {hierPcResult.msElapsed.toFixed(1)} ms
+                    </div>
+                  </div>
+                )}
+                {bgCanResult && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                    <div className="font-sans text-slate-600">R33B · BG Go/NoGo + 5-HT + CAN {bgCanResult.mapSize}×{bgCanResult.mapSize}</div>
+                    <div className="mt-1 text-sm font-bold text-cyan-800">
+                      CAN Drift {bgCanResult.canMeanError.toFixed(3)} · γ={bgCanResult.fiveHtHorizon.toFixed(3)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Go={bgCanResult.bgGo.toFixed(2)} · NoGo={bgCanResult.bgNoGo.toFixed(2)} · {bgCanResult.msElapsed.toFixed(1)} ms
+                    </div>
+                  </div>
+                )}
+                {doCalcResult && (
+                  <div className="rounded-md border border-cyan-200 bg-cyan-50/50 p-3">
+                    <div className="font-sans text-slate-600">R33E · Pearl Simpson Paradox &amp; Backdoor do(X)</div>
+                    <div className="mt-1 text-sm font-bold text-cyan-900">
+                      P(obs)={doCalcResult.pObsTrue.toFixed(2)}→P(do)={doCalcResult.pDoTrue.toFixed(2)} · ACE={doCalcResult.ace.toFixed(3)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Confounder={doCalcResult.detectedConfounder || "-"} · CF {doCalcResult.cfFactual.toFixed(2)}→{doCalcResult.cfCounterfactual.toFixed(2)} (Δ={doCalcResult.cfDelta.toFixed(2)})
+                    </div>
+                  </div>
+                )}
+                {titans128Result && (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50/50 p-3">
+                    <div className="font-sans text-slate-600">R33D · Titans 128-Turn ({titans128Result.entities} Entitas)</div>
+                    <div className="mt-1 text-sm font-bold text-emerald-800">
+                      Recall {titans128Result.recall128TPct.toFixed(1)}% · Koreksi {titans128Result.correctionOverwritePct.toFixed(1)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Nuansa={titans128Result.nuanceAccPct.toFixed(1)}% · {titans128Result.usPerTurn.toFixed(2)} µs/turn · {(titans128Result.stateBytes / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                )}
+                {selSsm3Result && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3 sm:col-span-2">
+                    <div className="font-sans text-slate-600">R33D · SelSSM-{selSsm3Result.layers}L (H={selSsm3Result.hiddenDim}, TD={selSsm3Result.thoughtDim}) + Adam</div>
+                    <div className="mt-1 text-sm font-bold text-slate-900">
+                      SteerExact {selSsm3Result.steerExactPct.toFixed(1)}% · AdjRepeat {selSsm3Result.adjRepeatPct.toFixed(2)}%
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">
+                      Vocab={selSsm3Result.vocabSize} · {(selSsm3Result.stateBytes / 1048576).toFixed(2)} MB (termasuk Adam state) · {selSsm3Result.msElapsed.toFixed(1)} ms
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Interactive Pearl do(X) & 3-Step Counterfactual Queries */}
+            <div className="mt-4 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+              <form onSubmit={handleDoQuery} className="space-y-2">
+                <div className="text-xs font-medium text-slate-700">
+                  Kueri Intervensi Pearl P(Y | do(X)) &amp; Backdoor Adjustment
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={doX}
+                    onChange={(e) => setDoX(e.target.value)}
+                    placeholder="Intervensi X (mis. infeksi)"
+                    className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <select
+                    value={doXVal ? "true" : "false"}
+                    onChange={(e) => setDoXVal(e.target.value === "true")}
+                    className="rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                  >
+                    <option value="true">do=1</option>
+                    <option value="false">do=0</option>
+                  </select>
+                  <input
+                    value={doY}
+                    onChange={(e) => setDoY(e.target.value)}
+                    placeholder="Target Y (mis. demam)"
+                    className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !doX.trim() || !doY.trim()}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                >
+                  Hitung do(X)
+                </button>
+                {doQueryRes && (
+                  <div className="rounded border border-cyan-200 bg-cyan-50/50 p-2.5 font-mono text-[11px] text-slate-800">
+                    P({doQueryRes.y}|{doQueryRes.x}={doQueryRes.xVal ? "1" : "0"})={doQueryRes.pObs.toFixed(3)} ·{" "}
+                    <span className="font-semibold text-cyan-900">P(do)={doQueryRes.pDo.toFixed(3)}</span> · ACE={doQueryRes.ace.toFixed(3)}
+                    {doQueryRes.confounders.length > 0 && (
+                      <div className="text-[10px] text-slate-600">backdoor Z: {doQueryRes.confounders.join(", ")}</div>
+                    )}
+                  </div>
+                )}
+              </form>
+
+              <form onSubmit={handleCounterfactualQuery} className="space-y-2">
+                <div className="text-xs font-medium text-slate-700">
+                  Kueri Kontrafaktual 3-Langkah (Abduksi → Intervensi → Prediksi)
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    value={cfOn}
+                    onChange={(e) => setCfOn(e.target.value)}
+                    placeholder="Fakta aktif (mis. infeksi)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <input
+                    value={cfOff}
+                    onChange={(e) => setCfOff(e.target.value)}
+                    placeholder="Fakta absen (mis. antipiretik)"
+                    className="rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={cfPred}
+                    onChange={(e) => setCfPred(e.target.value)}
+                    placeholder="Ubah do(X)"
+                    className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                  <select
+                    value={cfVal ? "true" : "false"}
+                    onChange={(e) => setCfVal(e.target.value === "true")}
+                    className="rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                  >
+                    <option value="true">=1</option>
+                    <option value="false">=0</option>
+                  </select>
+                  <input
+                    value={cfTarget}
+                    onChange={(e) => setCfTarget(e.target.value)}
+                    placeholder="Target Y"
+                    className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-cyan-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !cfPred.trim() || !cfTarget.trim()}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Uji Kontrafaktual
+                </button>
+                {cfRes && (
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-800">
+                    Faktual={cfRes.factualProb.toFixed(3)} → <span className="font-semibold text-cyan-800">Kontrafaktual={cfRes.counterfactualProb.toFixed(3)}</span> (Δ={cfRes.delta.toFixed(3)}, n={cfRes.matchedEpisodes})
+                  </div>
+                )}
+              </form>
+            </div>
+          </section>
+
           {/* R32A-R32D Breakthroughs & Live Higher-Order Cognition */}
           <section className="rounded-lg border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1631,7 +2039,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   Terobosan Lab R32A–R32D (Konteks Panjang, Analogi DMN, Teori Popperian, Morfemik)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Uji langsung empat terobosan kognitif skala-otak tanpa Transformer di dalam memori &lt; 90 MB.
+                  Uji langsung empat terobosan kognitif skala-otak tanpa Transformer di dalam memori &lt; 250 MB.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

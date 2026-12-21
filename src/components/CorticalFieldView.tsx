@@ -139,13 +139,38 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
                   key={idx}
                   title={`Z2[${idx}]: ${val.toFixed(3)}`}
                   style={{ backgroundColor: activationColor(val) }}
-                  className="flex h-7 items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
+                  className="flex h-6 items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
                 >
                   {Math.abs(val) > 0.25 ? val.toFixed(1) : ""}
                 </div>
               ))}
             </div>
           </div>
+
+          {state.z3 && state.z3.length > 0 && (
+            <div className="mt-5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-800">
+                  L3 / Z3 Abstract Concept Columns ({state.z3.length} Neurons · HierPC Top)
+                </h3>
+                <span className="font-mono text-xs text-cyan-700 tabular-nums">
+                  Kuramoto R={state.bioCircuits?.kuramotoR?.toFixed(3) ?? "0.000"} · Astro Ca={state.bioCircuits?.astroMean?.toFixed(3) ?? "0.000"}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-12 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
+                {state.z3.map((val, idx) => (
+                  <div
+                    key={idx}
+                    title={`Z3[${idx}]: ${val.toFixed(3)}`}
+                    style={{ backgroundColor: activationColor(val) }}
+                    className="flex h-6 items-center justify-center font-mono text-[10px] text-slate-900/80 tabular-nums"
+                  >
+                    {Math.abs(val) > 0.20 ? val.toFixed(1) : ""}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Neuromodulator Spider Radar */}
@@ -312,80 +337,108 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
                   </div>
                 </div>
               )}
+              {typeof state.bioCircuits.bgGo === "number" && (
+                <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                    <div className="text-[10px] text-slate-500">BG D1 Go / D2 NoGo</div>
+                    <div className="mt-0.5 font-semibold text-slate-900">
+                      {state.bioCircuits.bgGo.toFixed(2)} / {(state.bioCircuits.bgNoGo ?? 0).toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                    <div className="text-[10px] text-slate-500">5-HT Horizon γ</div>
+                    <div className="mt-0.5 font-semibold text-emerald-700">
+                      {(state.bioCircuits.fiveHtHorizon ?? 0.85).toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-slate-50 p-2">
+                    <div className="text-[10px] text-slate-500">CAN Drift Error</div>
+                    <div className="mt-0.5 font-semibold text-cyan-700">
+                      {(state.bioCircuits.canError ?? 0).toFixed(3)}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>
       </div>
 
-      {/* 8x8 Entorhinal Allocentric Cognitive Map */}
-      {state.cognitiveMap && state.cognitiveMap.cells.length === 64 && (
-        <section className="rounded-lg border border-slate-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                Entorhinal 8×8 Allocentric Cognitive Map
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Path-integrated self-localization and decaying place-valence memory used for blind spatial verbal recall.
-              </p>
-            </div>
-            <span className="font-mono text-xs text-slate-600 tabular-nums">
-              est ({state.cognitiveMap.estX.toFixed(2)}, {state.cognitiveMap.estY.toFixed(2)}) · θ{" "}
-              {((state.cognitiveMap.estTheta * 180) / Math.PI).toFixed(0)}°
-            </span>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-12 md:items-center">
-            <div className="md:col-span-5">
-              <div className="mx-auto grid max-w-[260px] grid-cols-8 gap-[2px] rounded border border-slate-200 bg-slate-200 p-[2px]">
-                {Array.from({ length: 8 }, (_, rowTop) => {
-                  const iy = 7 - rowTop;
-                  return Array.from({ length: 8 }, (_, ix) => {
-                    const idx = iy * 8 + ix;
-                    const val = state.cognitiveMap?.cells[idx] ?? 0;
-                    const agentIx = Math.max(
-                      0,
-                      Math.min(7, Math.floor(((state.cognitiveMap?.estX ?? 0) + 1) * 4))
-                    );
-                    const agentIy = Math.max(
-                      0,
-                      Math.min(7, Math.floor(((state.cognitiveMap?.estY ?? 0) + 1) * 4))
-                    );
-                    const isHere = ix === agentIx && iy === agentIy;
-                    return (
-                      <div
-                        key={`${ix}-${iy}`}
-                        title={`Cell (${ix},${iy}): place_val=${val.toFixed(3)}`}
-                        style={{ backgroundColor: activationColor(val) }}
-                        className={`flex aspect-square items-center justify-center font-mono text-[9px] tabular-nums ${
-                          isHere ? "ring-1 ring-slate-900 font-bold text-slate-950" : "text-slate-700"
-                        }`}
-                      >
-                        {isHere ? "◎" : Math.abs(val) > 0.12 ? val.toFixed(1) : ""}
-                      </div>
-                    );
-                  });
-                })}
+      {/* Dynamic NxN (20x20 CAN) Entorhinal Allocentric Cognitive Map */}
+      {state.cognitiveMap && state.cognitiveMap.cells.length > 0 && (() => {
+        const mapSize = state.cognitiveMap.size || Math.round(Math.sqrt(state.cognitiveMap.cells.length)) || 20;
+        return (
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Entorhinal {mapSize}×{mapSize} Continuous Attractor Cognitive Map (CAN)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Bilinear velocity-advected continuous attractor bump with decaying place-valence memory for blind spatial recall.
+                </p>
               </div>
+              <span className="font-mono text-xs text-slate-600 tabular-nums">
+                est ({state.cognitiveMap.estX.toFixed(2)}, {state.cognitiveMap.estY.toFixed(2)}) · θ{" "}
+                {((state.cognitiveMap.estTheta * 180) / Math.PI).toFixed(0)}°
+              </span>
             </div>
 
-            <div className="space-y-2 text-xs text-slate-600 md:col-span-7">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                <span>Cyan cells (+valence)</span>
-                <span className="font-mono text-cyan-700 tabular-nums">Nutrient / Shelter trace</span>
+            <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-12 md:items-center">
+              <div className="md:col-span-5">
+                <div
+                  className="mx-auto grid max-w-[300px] gap-[1px] rounded border border-slate-200 bg-slate-200 p-[2px]"
+                  style={{ gridTemplateColumns: `repeat(${mapSize}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: mapSize }, (_, rowTop) => {
+                    const iy = mapSize - 1 - rowTop;
+                    return Array.from({ length: mapSize }, (_, ix) => {
+                      const idx = iy * mapSize + ix;
+                      const val = state.cognitiveMap?.cells[idx] ?? 0;
+                      const agentIx = Math.max(
+                        0,
+                        Math.min(mapSize - 1, Math.floor(((state.cognitiveMap?.estX ?? 0) + 1) * (mapSize / 2)))
+                      );
+                      const agentIy = Math.max(
+                        0,
+                        Math.min(mapSize - 1, Math.floor(((state.cognitiveMap?.estY ?? 0) + 1) * (mapSize / 2)))
+                      );
+                      const isHere = ix === agentIx && iy === agentIy;
+                      return (
+                        <div
+                          key={`${ix}-${iy}`}
+                          title={`Cell (${ix},${iy}): place_val=${val.toFixed(3)}`}
+                          style={{ backgroundColor: activationColor(val) }}
+                          className={`flex aspect-square items-center justify-center font-mono text-[7px] tabular-nums ${
+                            isHere ? "ring-1 ring-slate-900 font-bold text-slate-950" : "text-slate-700"
+                          }`}
+                        >
+                          {isHere ? "◎" : ""}
+                        </div>
+                      );
+                    });
+                  })}
+                </div>
               </div>
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                <span>Amber cells (-valence)</span>
-                <span className="font-mono text-amber-700 tabular-nums">Hazard / Wall collision trace</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Marked cell (◎)</span>
-                <span className="font-mono text-slate-900 tabular-nums">Current path-integrated ego pose</span>
+
+              <div className="space-y-2 text-xs text-slate-600 md:col-span-7">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span>Cyan cells (+valence)</span>
+                  <span className="font-mono text-cyan-700 tabular-nums">Nutrient / Shelter trace</span>
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span>Amber cells (-valence)</span>
+                  <span className="font-mono text-amber-700 tabular-nums">Hazard / Wall collision trace</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Marked cell (◎)</span>
+                  <span className="font-mono text-slate-900 tabular-nums">Current path-integrated ego pose</span>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
-      )}
+          </section>
+        );
+      })()}
 
       {/* 64-Channel Predictive Coding Comparison */}
       <section className="rounded-lg border border-slate-200 bg-white p-5">

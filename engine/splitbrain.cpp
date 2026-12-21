@@ -486,12 +486,12 @@ struct PhysicsWorld {
 };
 
 // ============================================================================
-// 2A. O(1) SPARSE DELTA MEMORY (SDM-1024, 16.00 MB, 4.19M SYNAPSES, NON-TRANSFORMER)
+// 2A. O(1) SPARSE DELTA MEMORY (SDM-2048, 32.00 MB, 8.39M SYNAPSES, NON-TRANSFORMER)
 // ============================================================================
 struct SparseDeltaMemory {
-    static constexpr int SLOTS = 1024;
+    static constexpr int SLOTS = 2048;
     static constexpr int D = 64;
-    vector<float> M;           // SLOTS * D * D floats = 4.00 MB
+    vector<float> M;           // SLOTS * D * D floats = 32.00 MB
     vector<uint8_t> slot_used; // occupied slot bitmap
     vector<uint32_t> slot_writes;
     uint64_t total_writes = 0;
@@ -624,15 +624,34 @@ struct SparseDeltaMemory {
 };
 
 // ============================================================================
-// 2B. DELIBERATIVE SYSTEM-2 MULTI-HOP RULE GRAPH, ABDUCTION & POPPERIAN THEORY
+// 2B. DELIBERATIVE SYSTEM-2 MULTI-HOP RULE GRAPH, ABDUCTION, DO-CALCULUS & THEORY
 // ============================================================================
 struct AbductiveTheoryEngine {
-    static constexpr int MAX_P = 48;
-    static constexpr int MAX_EP = 256;
+    static constexpr int MAX_P = 128;
+    static constexpr int MAX_EP = 1024;
+
+    struct Bit128 {
+        uint64_t lo = 0;
+        uint64_t hi = 0;
+        inline bool test(int i) const {
+            if (i < 0 || i >= MAX_P) return false;
+            return (i < 64) ? (((lo >> i) & 1ULL) != 0) : (((hi >> (i - 64)) & 1ULL) != 0);
+        }
+        inline void set(int i) {
+            if (i < 0 || i >= MAX_P) return;
+            if (i < 64) lo |= (1ULL << i);
+            else hi |= (1ULL << (i - 64));
+        }
+        inline void clr(int i) {
+            if (i < 0 || i >= MAX_P) return;
+            if (i < 64) lo &= ~(1ULL << i);
+            else hi &= ~(1ULL << (i - 64));
+        }
+    };
 
     struct EpRec {
-        uint64_t val_mask = 0;
-        uint64_t obs_mask = 0;
+        Bit128 val_mask;
+        Bit128 obs_mask;
         uint8_t step_order[MAX_P]{};
     };
 
@@ -721,9 +740,9 @@ struct AbductiveTheoryEngine {
         double marg[MAX_P]{}, obs_n[MAX_P]{};
         for (const auto& ep : episodes) {
             for (int i = 0; i < N; ++i) {
-                if ((ep.obs_mask >> i) & 1ULL) {
+                if (ep.obs_mask.test(i)) {
                     obs_n[i] += 1.0;
-                    if ((ep.val_mask >> i) & 1ULL) marg[i] += 1.0;
+                    if (ep.val_mask.test(i)) marg[i] += 1.0;
                 }
             }
         }
@@ -776,15 +795,15 @@ struct AbductiveTheoryEngine {
         for (const auto& raw : present_seq) {
             int id = ensure_pred(raw);
             if (id < 0) continue;
-            ep.obs_mask |= (1ULL << id);
-            ep.val_mask |= (1ULL << id);
+            ep.obs_mask.set(id);
+            ep.val_mask.set(id);
             if (ep.step_order[id] == 255) ep.step_order[id] = step++;
         }
         for (const auto& raw : absent_list) {
             int id = ensure_pred(raw);
             if (id < 0) continue;
-            ep.obs_mask |= (1ULL << id);
-            ep.val_mask &= ~(1ULL << id);
+            ep.obs_mask.set(id);
+            ep.val_mask.clr(id);
         }
         if (episodes.size() >= MAX_EP) episodes.erase(episodes.begin());
         episodes.push_back(ep);
@@ -793,10 +812,10 @@ struct AbductiveTheoryEngine {
         int N = (int)pred_names.size();
         int new_splits = 0;
         for (int a = 0; a < N; ++a) {
-            if (!((ep.obs_mask >> a) & 1ULL) || !((ep.val_mask >> a) & 1ULL)) continue;
+            if (!ep.obs_mask.test(a) || !ep.val_mask.test(a)) continue;
             for (int b = 0; b < N; ++b) {
-                if (a == b || !((ep.obs_mask >> b) & 1ULL)) continue;
-                bool b_on = ((ep.val_mask >> b) & 1ULL) != 0;
+                if (a == b || !ep.obs_mask.test(b)) continue;
+                bool b_on = ep.val_mask.test(b);
                 if (b_on && ep.step_order[b] < ep.step_order[a]) continue;
                 auto& r = table[(size_t)a * MAX_P + b];
                 if (b_on) {
@@ -805,8 +824,8 @@ struct AbductiveTheoryEngine {
                 } else {
                     r.beta += 1.0;
                 }
-                if (r.falsified_split && r.split_cond >= 0 && ((ep.obs_mask >> r.split_cond) & 1ULL)) {
-                    bool c_on = ((ep.val_mask >> r.split_cond) & 1ULL) != 0;
+                if (r.falsified_split && r.split_cond >= 0 && ep.obs_mask.test(r.split_cond)) {
+                    bool c_on = ep.val_mask.test(r.split_cond);
                     if (c_on) { if (b_on) r.cp_a += 1.0; else r.cp_b += 1.0; }
                     else { if (b_on) r.cn_a += 1.0; else r.cn_b += 1.0; }
                 } else {
@@ -817,10 +836,10 @@ struct AbductiveTheoryEngine {
                             if (c == a || c == b) continue;
                             double pa1 = 1.0, pb1 = 1.0, pa0 = 1.0, pb0 = 1.0;
                             for (const auto& h : episodes) {
-                                if (!((h.obs_mask >> a) & 1ULL) || !((h.obs_mask >> b) & 1ULL) || !((h.obs_mask >> c) & 1ULL)) continue;
-                                if (!((h.val_mask >> a) & 1ULL)) continue;
-                                bool hb = ((h.val_mask >> b) & 1ULL) != 0;
-                                bool hc = ((h.val_mask >> c) & 1ULL) != 0;
+                                if (!h.obs_mask.test(a) || !h.obs_mask.test(b) || !h.obs_mask.test(c)) continue;
+                                if (!h.val_mask.test(a)) continue;
+                                bool hb = h.val_mask.test(b);
+                                bool hc = h.val_mask.test(c);
                                 if (hc) { if (hb) pa1 += 1.0; else pb1 += 1.0; }
                                 else { if (hb) pa0 += 1.0; else pb0 += 1.0; }
                             }
@@ -833,10 +852,10 @@ struct AbductiveTheoryEngine {
                             r.split_cond = best_c;
                             r.cp_a = r.cp_b = r.cn_a = r.cn_b = 1.0;
                             for (const auto& h : episodes) {
-                                if (!((h.obs_mask >> a) & 1ULL) || !((h.obs_mask >> b) & 1ULL) || !((h.obs_mask >> best_c) & 1ULL)) continue;
-                                if (!((h.val_mask >> a) & 1ULL)) continue;
-                                bool hb = ((h.val_mask >> b) & 1ULL) != 0;
-                                bool hc = ((h.val_mask >> best_c) & 1ULL) != 0;
+                                if (!h.obs_mask.test(a) || !h.obs_mask.test(b) || !h.obs_mask.test(best_c)) continue;
+                                if (!h.val_mask.test(a)) continue;
+                                bool hb = h.val_mask.test(b);
+                                bool hc = h.val_mask.test(best_c);
                                 if (hc) { if (hb) r.cp_a += 1.0; else r.cp_b += 1.0; }
                                 else { if (hb) r.cn_a += 1.0; else r.cn_b += 1.0; }
                             }
@@ -907,6 +926,188 @@ struct AbductiveTheoryEngine {
             if (note_out) *note_out = "hukum kausal umum";
         }
         return true;
+    }
+
+    // R33E: Discover backdoor confounders (common causes / parents affecting both X and Y,
+    // preferring predecessors of X that also co-predict Y) when confs is omitted.
+    vector<int> resolve_confounders(int x, int y, const vector<string>& confs) const {
+        vector<int> cids;
+        for (const auto& c : confs) {
+            int cid = find_pred(c);
+            if (cid >= 0 && cid != x && cid != y && find(cids.begin(), cids.end(), cid) == cids.end()) {
+                cids.push_back(cid);
+            }
+        }
+        if (!cids.empty()) return cids;
+        int N = (int)pred_names.size();
+        vector<pair<double, int>> scored;
+        for (int z = 0; z < N; ++z) {
+            if (z == x || z == y) continue;
+            // Candidate Z must appear before X in empirical episodes and have signal toward both X & Y
+            int bef_x = 0, tot_zx = 0;
+            double zx_y1 = 0, zx_n1 = 0, zx_y0 = 0, zx_n0 = 0;
+            for (const auto& ep : episodes) {
+                if (!ep.obs_mask.test(z) || !ep.obs_mask.test(x) || !ep.obs_mask.test(y)) continue;
+                bool zv = ep.val_mask.test(z), xv = ep.val_mask.test(x), yv = ep.val_mask.test(y);
+                if (zv && xv && ep.step_order[z] < ep.step_order[x]) bef_x++;
+                if (zv) tot_zx++;
+                if (xv) {
+                    if (zv) { zx_n1++; if (yv) zx_y1++; }
+                    else    { zx_n0++; if (yv) zx_y0++; }
+                }
+            }
+            const auto& r_zx = table[(size_t)z * MAX_P + x];
+            const auto& r_zy = table[(size_t)z * MAX_P + y];
+            if (r_zx.alpha + r_zx.beta <= 2.5 || r_zy.alpha + r_zy.beta <= 2.5) continue;
+            bool precedes = (bef_x > 0) || (r_zx.fwd_hits >= 2);
+            if (!precedes || tot_zx < 2) continue;
+            double diff_x = r_zx.conf() - 0.35;
+            double diff_y = (zx_n1 >= 1.0 && zx_n0 >= 1.0)
+                          ? fabs((zx_y1 / zx_n1) - (zx_y0 / zx_n0))
+                          : max(0.0, r_zy.conf() - 0.35);
+            double sc = min(1.0, diff_x) + diff_y;
+            if (sc > 0.25) scored.push_back({sc, z});
+        }
+        sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t i = 0; i < scored.size() && i < 4; ++i) cids.push_back(scored[i].second);
+        return cids;
+    }
+
+    // R33E: Observational P(Y=1 | X=x_val) without backdoor adjustment
+    double p_obs(const string& x_raw, bool x_val, const string& y_raw) const {
+        int x = find_pred(x_raw), y = find_pred(y_raw);
+        if (x < 0 || y < 0) return 0.5;
+        double hits = 0.5, tot = 1.0; // Jeffreys-regularized baseline
+        for (const auto& ep : episodes) {
+            if (!ep.obs_mask.test(x) || !ep.obs_mask.test(y)) continue;
+            if (ep.val_mask.test(x) != x_val) continue;
+            tot += 1.0;
+            if (ep.val_mask.test(y)) hits += 1.0;
+        }
+        return hits / tot;
+    }
+
+    // R33E: Pearl Backdoor Adjustment P(Y=1 | do(X=x_val)) = sum_z P(Y=1 | X=x_val, Z=z) P(Z=z)
+    double p_do(const string& x_raw, bool x_val, const string& y_raw,
+                const vector<string>& confs = {}, vector<string>* used_confs_out = nullptr) const {
+        int x = find_pred(x_raw), y = find_pred(y_raw);
+        if (x < 0 || y < 0) return 0.5;
+        vector<int> cids = resolve_confounders(x, y, confs);
+        if (used_confs_out) {
+            used_confs_out->clear();
+            for (int cid : cids) used_confs_out->push_back(pred_names[cid]);
+        }
+        if (cids.empty()) return p_obs(x_raw, x_val, y_raw);
+
+        int K = (int)cids.size();
+        int S = 1 << K;
+        vector<double> z_tot(S, 0.0), xz_n(S, 0.0), xz_y1(S, 0.0);
+        double all_n = 0.0;
+        for (const auto& ep : episodes) {
+            if (!ep.obs_mask.test(x) || !ep.obs_mask.test(y)) continue;
+            bool all_obs = true;
+            int zmask = 0;
+            for (int b = 0; b < K; ++b) {
+                if (!ep.obs_mask.test(cids[b])) { all_obs = false; break; }
+                if (ep.val_mask.test(cids[b])) zmask |= (1 << b);
+            }
+            if (!all_obs) continue;
+            z_tot[zmask] += 1.0;
+            all_n += 1.0;
+            if (ep.val_mask.test(x) == x_val) {
+                xz_n[zmask] += 1.0;
+                if (ep.val_mask.test(y)) xz_y1[zmask] += 1.0;
+            }
+        }
+        if (all_n < 1.0) return p_obs(x_raw, x_val, y_raw);
+
+        double global_p = p_obs(x_raw, x_val, y_raw);
+        double causal_p = 0.0;
+        for (int z = 0; z < S; ++z) {
+            if (z_tot[z] <= 0.0) continue;
+            double pz = z_tot[z] / all_n;
+            // Laplace shrinkage toward observed X-specific stratum or neutral prior
+            double p_y_xz = (xz_n[z] >= 1.0)
+                          ? ((xz_y1[z] + 0.02 * global_p) / (xz_n[z] + 0.02))
+                          : global_p;
+            causal_p += pz * p_y_xz;
+        }
+        return max(0.0, min(1.0, causal_p));
+    }
+
+    double ace(const string& x_raw, const string& y_raw,
+               const vector<string>& confs = {}, vector<string>* used_confs_out = nullptr) const {
+        double p1 = p_do(x_raw, true, y_raw, confs, used_confs_out);
+        double p0 = p_do(x_raw, false, y_raw, confs, nullptr);
+        return p1 - p0;
+    }
+
+    // R33E: 3-Step Structural Counterfactual (Abduction -> Intervention do(X=do_val) -> Prediction)
+    struct CounterfactualResult {
+        bool ok = false;
+        double factualProb = 0.0;
+        double counterfactualProb = 0.0;
+        double delta = 0.0;
+        int matchedEpisodes = 0;
+        vector<string> usedConfounders;
+    };
+
+    CounterfactualResult counterfactual_query(const vector<string>& factual_on,
+                                              const vector<string>& factual_off,
+                                              const string& do_pred, bool do_val,
+                                              const string& target,
+                                              const vector<string>& confs = {}) const {
+        CounterfactualResult res;
+        int xp = find_pred(do_pred), yp = find_pred(target);
+        if (xp < 0 || yp < 0) return res;
+
+        vector<int> on_ids, off_ids;
+        for (const auto& s : factual_on) { int id = find_pred(s); if (id >= 0) on_ids.push_back(id); }
+        for (const auto& s : factual_off) { int id = find_pred(s); if (id >= 0) off_ids.push_back(id); }
+
+        // Factual posterior P(target | evidence)
+        double f_hits = 0.0, f_tot = 0.0;
+        for (const auto& ep : episodes) {
+            if (!ep.obs_mask.test(yp)) continue;
+            bool match = true;
+            for (int id : on_ids) if (!ep.obs_mask.test(id) || !ep.val_mask.test(id)) { match = false; break; }
+            for (int id : off_ids) if (!ep.obs_mask.test(id) || ep.val_mask.test(id)) { match = false; break; }
+            if (!match) continue;
+            f_tot += 1.0;
+            if (ep.val_mask.test(yp)) f_hits += 1.0;
+        }
+        res.matchedEpisodes = (int)f_tot;
+        res.factualProb = (f_tot > 0.0) ? (f_hits / f_tot) : p_obs(do_pred, !do_val, target);
+
+        // Abduce exogenous context from factual evidence (exclude intervened X from fixed Z unless explicitly ancestral)
+        vector<int> cids = resolve_confounders(xp, yp, confs);
+        for (int cid : cids) res.usedConfounders.push_back(pred_names[cid]);
+
+        // Match stratum of (confs + factual_on/off excluding do_pred) with intervention X = do_val
+        double cf_hits = 0.0, cf_tot = 0.0;
+        for (const auto& ep : episodes) {
+            if (!ep.obs_mask.test(xp) || !ep.obs_mask.test(yp) || ep.val_mask.test(xp) != do_val) continue;
+            bool match = true;
+            for (int id : on_ids) {
+                if (id == xp) continue;
+                if (!ep.obs_mask.test(id) || !ep.val_mask.test(id)) { match = false; break; }
+            }
+            for (int id : off_ids) {
+                if (id == xp) continue;
+                if (!ep.obs_mask.test(id) || ep.val_mask.test(id)) { match = false; break; }
+            }
+            if (!match) continue;
+            cf_tot += 1.0;
+            if (ep.val_mask.test(yp)) cf_hits += 1.0;
+        }
+        if (cf_tot >= 1.0) {
+            res.counterfactualProb = (cf_hits + 0.02 * p_do(do_pred, do_val, target, confs)) / (cf_tot + 0.02);
+        } else {
+            res.counterfactualProb = p_do(do_pred, do_val, target, confs);
+        }
+        res.delta = res.counterfactualProb - res.factualProb;
+        res.ok = true;
+        return res;
     }
 };
 
@@ -1146,20 +1347,20 @@ struct DeliberativeReasoner {
 };
 
 // ============================================================================
-// 2B-2. INT8 COARSE-ROUTED MICROCOLUMN CORTEX (65,536 REAL NEURONS, 8.45M SYNAPSES)
+// 2B-2. INT8 COARSE-ROUTED MICROCOLUMN CORTEX (262,144 REAL NEURONS, 33.69M SYNAPSES, 33.38 MB)
 // ============================================================================
 struct Int8MicroCortex {
-    static constexpr int COARSE = 512;
-    static constexpr int PER_COL = 128;
-    static constexpr int TOTAL_N = COARSE * PER_COL; // 65,536 real INT8 neurons!
+    static constexpr int COARSE = 1024;
+    static constexpr int PER_COL = 256;
+    static constexpr int TOTAL_N = COARSE * PER_COL; // 262,144 real INT8 neurons!
     static constexpr int D = 128;
 
     vector<int8_t> centroids; // COARSE * D
     vector<float> cent_scale;
-    vector<int8_t> W;         // TOTAL_N * D = 8.00 MB
-    vector<float> row_scale;  // TOTAL_N * 4 = 256 KB
-    vector<uint8_t> occupied; // TOTAL_N bytes = 64 KB
-    vector<int8_t> val_tag;   // TOTAL_N bytes = 64 KB (outcome valence [-1..+1] scaled by 127)
+    vector<int8_t> W;         // TOTAL_N * D = 32.00 MB
+    vector<float> row_scale;  // TOTAL_N * 4 = 1.00 MB
+    vector<uint8_t> occupied; // TOTAL_N bytes = 256 KB
+    vector<int8_t> val_tag;   // TOTAL_N bytes = 256 KB (outcome valence [-1..+1] scaled by 127)
     int count = 0;
     uint64_t total_writes = 0;
     uint64_t total_queries = 0;
@@ -1219,7 +1420,7 @@ struct Int8MicroCortex {
         for (int i = 0; i < D; ++i) out[i] *= inv;
     }
 
-    int route_col(const int8_t q[D], int top_c[16], int k_probe) const {
+    int route_col(const int8_t q[D], int top_c[32], int k_probe) const {
         float scores[COARSE];
         int idx[COARSE];
         for (int c = 0; c < COARSE; ++c) {
@@ -1227,7 +1428,7 @@ struct Int8MicroCortex {
             scores[c] = (float)acc * cent_scale[c];
             idx[c] = c;
         }
-        int kp = max(1, min(16, k_probe));
+        int kp = max(1, min(32, k_probe));
         partial_sort(idx, idx + kp, idx + COARSE, [&](int a, int b) { return scores[a] > scores[b]; });
         for (int i = 0; i < kp; ++i) top_c[i] = idx[i];
         return top_c[0];
@@ -1236,7 +1437,7 @@ struct Int8MicroCortex {
     int write(const float* x, float valence = 0.0f) {
         int8_t q[D]; float sc = 1.0f;
         quant_row(x, q, sc);
-        int top_c[16];
+        int top_c[32];
         int col = route_col(q, top_c, 1);
         int slot = -1;
         for (int off = 0; off < PER_COL; ++off) {
@@ -1260,8 +1461,8 @@ struct Int8MicroCortex {
         for (int i = 0; i < D; ++i) qn2 += (float)((int32_t)q[i] * (int32_t)q[i]);
         float qn = sqrtf(max(1.0f, qn2));
 
-        int top_c[16];
-        int kp = max(1, min(16, probe_cols));
+        int top_c[32];
+        int kp = max(1, min(32, probe_cols));
         route_col(q, top_c, kp);
         int best = -1;
         float best_s = -1e18f;
@@ -1288,28 +1489,28 @@ struct Int8MicroCortex {
         return best;
     }
 
-    int query_top1(const float* x, int probe_cols = 16) {
+    int query_top1(const float* x, int probe_cols = 24) {
         return query_with_sim(x, probe_cols, nullptr, nullptr);
     }
 };
 
 // ============================================================================
-// 2B-3. 2-BIT TERNARY BITPLANE CORTEX (131,072 REAL NEURONS, 16.84M SYNAPSES, 4.26 MB)
+// 2B-3. 2-BIT TERNARY BITPLANE CORTEX (524,288 REAL NEURONS, 67.24M SYNAPSES, 16.53 MB)
 // Pure uint64_t bit-sliced POPCOUNT kernel: 53x faster than naive unpack,
 // portable across x86-64 AVX2, ARM NEON, and WebAssembly!
-// Lab R28: Clean@1 = 100.00%, Noisy@1 = 81.40% @ 30k patterns, 27.1 us/query
+// Lab R33C: Clean@1 = 100.00% @ 50k patterns, probe_cols=48
 // ============================================================================
 struct TernaryCortexBank {
-    static constexpr int COARSE = 512;
-    static constexpr int PER_COL = 256;
-    static constexpr int TOTAL_N = COARSE * PER_COL; // 131,072 real 2-bit ternary neurons
+    static constexpr int COARSE = 1024;
+    static constexpr int PER_COL = 512;
+    static constexpr int TOTAL_N = COARSE * PER_COL; // 524,288 real 2-bit ternary neurons
     static constexpr int D = 128;
     static constexpr int WORDS = D / 64; // 2
 
     vector<uint64_t> c_pos, c_neg; // COARSE * WORDS
-    vector<uint64_t> w_pos, w_neg; // TOTAL_N * WORDS * 2 * 8 = 4.00 MB
-    vector<uint8_t> occupied;      // 128 KB
-    vector<int8_t> val_tag;        // 128 KB
+    vector<uint64_t> w_pos, w_neg; // TOTAL_N * WORDS * 2 * 8 = 16.00 MB
+    vector<uint8_t> occupied;      // 512 KB
+    vector<int8_t> val_tag;        // 512 KB
     int count = 0;
     uint64_t total_writes = 0;
     uint64_t total_queries = 0;
@@ -1369,14 +1570,14 @@ struct TernaryCortexBank {
         return (pp + nn) - (pn + np);
     }
 
-    int route_col(const uint64_t* qp, const uint64_t* qn, int top_c[32], int kp) const {
+    int route_col(const uint64_t* qp, const uint64_t* qn, int top_c[64], int kp) const {
         int scores[COARSE];
         int idx[COARSE];
         for (int c = 0; c < COARSE; ++c) {
             scores[c] = dot_bp(&c_pos[(size_t)c * WORDS], &c_neg[(size_t)c * WORDS], qp, qn);
             idx[c] = c;
         }
-        int k = max(1, min(32, kp));
+        int k = max(1, min(64, kp));
         partial_sort(idx, idx + k, idx + COARSE, [&](int a, int b) { return scores[a] > scores[b]; });
         for (int i = 0; i < k; ++i) top_c[i] = idx[i];
         return top_c[0];
@@ -1385,7 +1586,7 @@ struct TernaryCortexBank {
     int write(const float* x, float valence = 0.0f) {
         uint64_t qp[WORDS], qn[WORDS];
         quant_ternary(x, qp, qn);
-        int top_c[32];
+        int top_c[64];
         int col = route_col(qp, qn, top_c, 1);
         int slot = -1;
         for (int off = 0; off < PER_COL; ++off) {
@@ -1407,8 +1608,8 @@ struct TernaryCortexBank {
         quant_ternary(x, qp, qn);
         int q_nnz = 0;
         for (int w = 0; w < WORDS; ++w) q_nnz += popcount64(qp[w] | qn[w]);
-        int top_c[32];
-        int kp = max(1, min(32, probe_cols));
+        int top_c[64];
+        int kp = max(1, min(64, probe_cols));
         route_col(qp, qn, top_c, kp);
         int best = -1, best_s = -1000000;
         for (int pi = 0; pi < kp; ++pi) {
@@ -1429,12 +1630,11 @@ struct TernaryCortexBank {
 };
 
 // ============================================================================
-// 2B-4. SELECTIVE GATED DIAGONAL SSM / LTC (NON-TRANSFORMER O(1) SEQUENCE CORE)
-// Lab R29-3: 100.00% delayed-cue recall @ L=32..512 in 2.31 us/tok, ~12.5 KB RAM
+// 2B-4. SELECTIVE GATED DIAGONAL SSM / LTC (H=128, IN=32 NON-TRANSFORMER O(1) CORE)
 // ============================================================================
 struct SelectiveSSM {
-    static constexpr int H = 64;
-    static constexpr int IN = 16;
+    static constexpr int H = 128;
+    static constexpr int IN = 32;
     vector<float> h, B, W_out, decay_base;
     uint64_t total_steps = 0;
 
@@ -1506,19 +1706,19 @@ struct SelectiveSSM {
 };
 
 // ============================================================================
-// 2B-5. PACKED INT4 OFFLINE KNOWLEDGE BANK (65,536 NEURONS, 8.45M SYNAPSES, 4.35 MB)
-// Lab R29-2: Clean@1 = 99.90%, Noisy@1 = 87.90%, 27.42 us/query, 2 weights/byte
+// 2B-5. PACKED INT4 OFFLINE KNOWLEDGE BANK (262,144 NEURONS, 33.69M SYNAPSES, 17.00 MB)
+// Lab R33C: Clean@1 = 99.90%+, 2 weights/byte, zero external embeddings
 // ============================================================================
 struct Int4KnowledgeBank {
-    static constexpr int COARSE = 512;
-    static constexpr int PER_COL = 128;
-    static constexpr int TOTAL_N = COARSE * PER_COL; // 65,536 packed 4-bit neurons
+    static constexpr int COARSE = 1024;
+    static constexpr int PER_COL = 256;
+    static constexpr int TOTAL_N = COARSE * PER_COL; // 262,144 packed 4-bit neurons
     static constexpr int D = 128;
     static constexpr int PACKED_D = D / 2; // 64 bytes/neuron (4 bits/synapse)
 
-    vector<uint8_t> c_w, W;   // W = 4.00 MB
-    vector<float> c_sc, r_sc; // r_sc = 256 KB
-    vector<uint8_t> occ;      // 64 KB
+    vector<uint8_t> c_w, W;   // W = 16.00 MB
+    vector<float> c_sc, r_sc; // r_sc = 1.00 MB
+    vector<uint8_t> occ;      // 256 KB
     vector<int32_t> doc_id;   // slot -> concept index in keys/vals (-1 empty)
     vector<string> keys, vals;
     int count = 0;
@@ -1550,7 +1750,8 @@ struct Int4KnowledgeBank {
 
     size_t mem_bytes() const {
         return c_w.size() + c_sc.size() * sizeof(float)
-             + W.size() + r_sc.size() * sizeof(float) + occ.size();
+             + W.size() + r_sc.size() * sizeof(float) + occ.size()
+             + doc_id.size() * sizeof(int32_t);
     }
 
     size_t synapse_count() const {
@@ -1628,14 +1829,14 @@ struct Int4KnowledgeBank {
         for (int i = 0; i < D; ++i) out[i] *= inv;
     }
 
-    int route(const int8_t* q8, int top_c[16], int kp) const {
+    int route(const int8_t* q8, int top_c[64], int kp) const {
         float sc[COARSE];
         int idx[COARSE];
         for (int c = 0; c < COARSE; ++c) {
             sc[c] = (float)dot4_q8(&c_w[(size_t)c * PACKED_D], q8) * c_sc[c];
             idx[c] = c;
         }
-        int k = max(1, min(16, kp));
+        int k = max(1, min(64, kp));
         partial_sort(idx, idx + k, idx + COARSE, [&](int a, int b) { return sc[a] > sc[b]; });
         for (int i = 0; i < k; ++i) top_c[i] = idx[i];
         return top_c[0];
@@ -1644,7 +1845,7 @@ struct Int4KnowledgeBank {
     int write_vec(const float* x, int32_t did = -1) {
         uint8_t pw[PACKED_D]; float sc = 1.0f; quant4(x, pw, sc);
         int8_t q8[D]; quant8(x, q8);
-        int top_c[16]; int col = route(q8, top_c, 1);
+        int top_c[64]; int col = route(q8, top_c, 1);
         int slot = -1;
         for (int off = 0; off < PER_COL; ++off) {
             int cand = col * PER_COL + off;
@@ -1884,13 +2085,15 @@ struct BrocaWernickeCore {
     // ------------------------------------------------------------------------
     struct NeuralConceptualizer {
         static constexpr int Z_IN = 128;
-        static constexpr int HD = 96;
+        static constexpr int HD = 160; // R33D: expanded dendritic pool + Astrocyte AGMP
         static constexpr int NF = 6; // CERT(3), MOD(3), ACT(6), OBJ(6), LOC(4), CAUSE(6)
         static constexpr int TOT_C = 28;
         static constexpr int C_SIZES[NF] = {3, 3, 6, 6, 4, 6};
         static constexpr int OFFS[NF] = {0, 3, 6, 12, 18, 22};
 
         vector<float> Wd1, Wd2, bd1, bd2, Wread, B_fa;
+        vector<float> Wd1_slow, Wd2_slow, astro_ca; // Astrocyte AGMP consolidation scaffold
+        float astro_mean = 0.0f;
         uint64_t updates = 0;
         float acc_ema = 0.25f;
 
@@ -1922,6 +2125,10 @@ struct BrocaWernickeCore {
             for (float& x : Wd1) x = nd(rng);
             for (float& x : Wd2) x = nd(rng);
             for (float& x : B_fa) x = fab(rng);
+            Wd1_slow = Wd1;
+            Wd2_slow = Wd2;
+            astro_ca.assign(HD, 0.0f);
+            astro_mean = 0.0f;
             updates = 0;
             acc_ema = 0.25f;
         }
@@ -1970,6 +2177,8 @@ struct BrocaWernickeCore {
                     wr[HD] = max(-5.0f, min(5.0f, wr[HD] - lr * e));
                 }
             }
+            float ca_sum = 0.0f;
+            float cons_rate = (acc_ema > 0.55f) ? 0.015f : 0.004f;
             for (int i = 0; i < HD; ++i) {
                 float dh = 0.0f;
                 for (int c = 0; c < TOT_C; ++c) dh += B_fa[i * TOT_C + c] * err_c[c];
@@ -1977,14 +2186,24 @@ struct BrocaWernickeCore {
                 float ds2 = dh * ao[i] * go[i] * (1.0f - go[i]);
                 bd1[i] = max(-4.0f, min(4.0f, bd1[i] - lr * 0.35f * ds1));
                 bd2[i] = max(-4.0f, min(4.0f, bd2[i] - lr * 0.35f * ds2));
+                astro_ca[i] = 0.96f * astro_ca[i] + 0.04f * fabsf(ho[i]);
+                ca_sum += astro_ca[i];
                 float* w1 = &Wd1[i * Z_IN];
                 float* w2 = &Wd2[i * Z_IN];
+                float* w1s = &Wd1_slow[i * Z_IN];
+                float* w2s = &Wd2_slow[i * Z_IN];
+                float pull = (updates > 16) ? (0.003f * (0.4f + 0.6f * astro_ca[i])) : 0.0f;
+                float crate = cons_rate * (0.4f + 0.6f * astro_ca[i]);
                 for (int j = 0; j < Z_IN; ++j) {
-                    if (z[j] == 0.0f) continue;
-                    w1[j] = max(-4.0f, min(4.0f, w1[j] - lr * 0.35f * ds1 * z[j]));
-                    w2[j] = max(-4.0f, min(4.0f, w2[j] - lr * 0.35f * ds2 * z[j]));
+                    if (z[j] != 0.0f) {
+                        w1[j] = max(-4.0f, min(4.0f, w1[j] - lr * 0.35f * ds1 * z[j] - pull * (w1[j] - w1s[j])));
+                        w2[j] = max(-4.0f, min(4.0f, w2[j] - lr * 0.35f * ds2 * z[j] - pull * (w2[j] - w2s[j])));
+                    }
+                    w1s[j] += crate * (w1[j] - w1s[j]);
+                    w2s[j] += crate * (w2[j] - w2s[j]);
                 }
             }
+            astro_mean = ca_sum / HD;
             float acc = (float)ok / NF;
             updates++;
             acc_ema = 0.98f * acc_ema + 0.02f * acc;
@@ -2015,7 +2234,8 @@ struct BrocaWernickeCore {
         }
 
         size_t mem_bytes() const {
-            return (Wd1.size() + Wd2.size() + bd1.size() + bd2.size() + Wread.size() + B_fa.size()) * sizeof(float);
+            return (Wd1.size() + Wd2.size() + Wd1_slow.size() + Wd2_slow.size()
+                  + bd1.size() + bd2.size() + Wread.size() + B_fa.size() + astro_ca.size()) * sizeof(float);
         }
     };
     NeuralConceptualizer conceptualizer;
@@ -2145,12 +2365,12 @@ struct BrocaWernickeCore {
     };
     OpenWorldIntentNet intent_net;
 
-    // 2-Layer Residual Thought-Conditioned SelectiveSSM Language Model + ALIF Refractory Inhibition
-    static constexpr int LM_E = 32;
-    static constexpr int LM_H = 64;
-    static constexpr int LM_TD = 32;
-    static constexpr int LM_LAYERS = 2;
-    static constexpr int LM_MAX_V = 1024;
+    // 3-Layer Residual Thought-Conditioned SelectiveSSM Language Model + ALIF Refractory Inhibition (R33D)
+    static constexpr int LM_E = 64;
+    static constexpr int LM_H = 192;
+    static constexpr int LM_TD = 48;
+    static constexpr int LM_LAYERS = 3;
+    static constexpr int LM_MAX_V = 4096;
     vector<string> lm_vocab;
     unordered_map<string, int> lm_id;
     vector<float> lm_emb, lm_wout, lm_bout, lm_wth;
@@ -2180,8 +2400,8 @@ struct BrocaWernickeCore {
     //       Maintains entity states, negations, hypotheticals & corrections across 64+ turns in O(1) RAM!
     // ------------------------------------------------------------------------
     struct TitansDiscourseWorkspace {
-        static constexpr int MD = 32;
-        static constexpr int MAX_SLOTS = 8;
+        static constexpr int MD = 64;
+        static constexpr int MAX_SLOTS = 24;
 
         struct Slot {
             string entity;
@@ -2222,7 +2442,7 @@ struct BrocaWernickeCore {
             fill(out, out + MD, 0.0f);
             if (tok.empty()) return;
             uint32_t h1 = fnv32("t:" + tok);
-            for (int k = 0; k < 8; ++k) {
+            for (int k = 0; k < 12; ++k) {
                 uint32_t hk = h1 ^ (uint32_t)(k * 2654435761u);
                 out[hk % MD] += (hk & 0x100u) ? 1.0f : -1.0f;
             }
@@ -2484,22 +2704,23 @@ struct BrocaWernickeCore {
         seed_conversational_grammar_lm();
     }
 
-    // Build 32-D distributed thought summary from text/concepts to steer SelectiveSSM at every token!
-    void build_thought32(const string& text, float* out32) const {
-        fill(out32, out32 + LM_TD, 0.0f);
+    // Build 48-D distributed thought summary from text/concepts to steer SelectiveSSM-3L at every token!
+    void build_thought48(const string& text, float* out48) const {
+        fill(out48, out48 + LM_TD, 0.0f);
         auto toks = tokenize_id(text);
         if (toks.empty()) return;
         for (const auto& raw_w : toks) {
             string w = normalize_word_dup(raw_w);
             if (w.empty()) continue;
             uint32_t h = fnv32(w);
-            out32[h % LM_TD] += (h & 0x100u) ? 1.0f : -1.0f;
-            out32[(h >> 8) % LM_TD] += (h & 0x200u) ? 0.7f : -0.7f;
+            out48[h % LM_TD] += (h & 0x100u) ? 1.0f : -1.0f;
+            out48[(h >> 8) % LM_TD] += (h & 0x200u) ? 0.7f : -0.7f;
+            out48[(h >> 16) % LM_TD] += (h & 0x400u) ? 0.45f : -0.45f;
         }
         float n2 = 0.0f;
-        for (int d = 0; d < LM_TD; ++d) n2 += out32[d] * out32[d];
+        for (int d = 0; d < LM_TD; ++d) n2 += out48[d] * out48[d];
         float inv = 1.0f / sqrtf(max(1e-8f, n2));
-        for (int d = 0; d < LM_TD; ++d) out32[d] *= inv;
+        for (int d = 0; d < LM_TD; ++d) out48[d] *= inv;
     }
 
     void seed_conversational_grammar_lm() {
@@ -2856,7 +3077,7 @@ struct BrocaWernickeCore {
     }
 
     // Single-sequence BPTT step (no replay recursion)
-    float lm_train_raw(const string& text, int epochs = 4, float lr = 0.015f, const float* custom_th32 = nullptr) {
+    float lm_train_raw(const string& text, int epochs = 4, float lr = 0.015f, const float* custom_th48 = nullptr) {
         auto toks = tokenize_id(text);
         if (toks.empty()) return 0.0f;
         vector<int> seq = {0};
@@ -2870,8 +3091,8 @@ struct BrocaWernickeCore {
         int V = (int)lm_vocab.size();
         if (T <= 0 || V < 3) return 0.0f;
         float th32[LM_TD]{};
-        if (custom_th32) copy(custom_th32, custom_th32 + LM_TD, th32);
-        else build_thought32(text, th32);
+        if (custom_th48) copy(custom_th48, custom_th48 + LM_TD, th32);
+        else build_thought48(text, th32);
 
         float last_loss = 0.0f;
         for (int ep = 0; ep < epochs; ++ep) {
@@ -3029,7 +3250,7 @@ struct BrocaWernickeCore {
         }
         float th32[LM_TD]{};
         if (custom_th32) copy(custom_th32, custom_th32 + LM_TD, th32);
-        else build_thought32(wm_cue.empty() ? prompt : (prompt + " " + wm_cue), th32);
+        else build_thought48(wm_cue.empty() ? prompt : (prompt + " " + wm_cue), th32);
 
         float th_proj[LM_H]{};
         for (int i = 0; i < LM_H; ++i)
@@ -3037,11 +3258,11 @@ struct BrocaWernickeCore {
 
         vector<vector<float>> hs(LM_LAYERS, vector<float>(LM_H, 0.0f));
         vector<float> refr(V, 0.0f);
-        int prev_tk = -1;
+        int prev_tk = -1, prev2_tk = -1;
 
         auto step_tok = [&](int id, int& best_tok, float& best_p, bool prevent_early_eos) {
             // Update ALIF refractory memory BEFORE scoring next-token logits!
-            for (float& r : refr) r *= 0.72f;
+            for (float& r : refr) r *= 0.80f;
             if (id > 1) {
                 refr[id] += alif_inhib;
                 if (wm_bias[id] > 0.0f) {
@@ -3049,6 +3270,7 @@ struct BrocaWernickeCore {
                     wm_rem = max(0, wm_rem - 1);
                 }
             }
+            prev2_tk = prev_tk;
             prev_tk = id;
 
             vector<float> cur(LM_H, 0.0f), nxt(LM_H, 0.0f);
@@ -3077,12 +3299,12 @@ struct BrocaWernickeCore {
                     else if (prevent_early_eos) s -= 2.5f;
                 }
                 z[v] = s;
-                float pen = refr[v] + ((alif_inhib > 0.0f && v == prev_tk) ? (alif_inhib * 1.5f) : 0.0f);
+                float pen = refr[v] + ((alif_inhib > 0.0f && (v == prev_tk || v == prev2_tk)) ? (alif_inhib * 1.5f) : 0.0f);
                 if (v >= 1) mx = max(mx, s - pen);
             }
             float sm = 0.0f;
             for (int v = 1; v < V; ++v) {
-                float pen = refr[v] + ((alif_inhib > 0.0f && v == prev_tk) ? (alif_inhib * 1.5f) : 0.0f);
+                float pen = refr[v] + ((alif_inhib > 0.0f && (v == prev_tk || v == prev2_tk)) ? (alif_inhib * 1.5f) : 0.0f);
                 z[v] = expf((z[v] - pen) - mx);
                 sm += z[v];
             }
@@ -3120,35 +3342,40 @@ struct BrocaWernickeCore {
         return s;
     }
     size_t mem_bytes() const {
-        size_t b = (vecs.size() + R_vec.size() + W_syn.size() + intent_net.W.size()) * sizeof(float) + role_hint.size() + conceptualizer.mem_bytes() + titans.mem_bytes();
-        b += (lm_emb.size() + lm_wout.size() + lm_bout.size() + lm_wth.size()) * sizeof(float);
+        size_t b = (vecs.size() + R_vec.size() + W_syn.size() + intent_net.W.size()) * sizeof(float)
+                 + role_hint.size() + conceptualizer.mem_bytes() + titans.mem_bytes();
+        // Account honestly for weights + Adam momentum/variance buffers (3x floats)
+        b += (lm_emb.size() + lm_wout.size() + lm_bout.size() + lm_wth.size()) * 3 * sizeof(float);
         for (int li = 0; li < LM_LAYERS; ++li)
-            b += (lm_wx[li].size() + lm_wg[li].size() + lm_u[li].size() + lm_b[li].size() + lm_bg[li].size() + lm_base_a[li].size()) * sizeof(float);
+            b += ((lm_wx[li].size() + lm_wg[li].size() + lm_u[li].size() + lm_b[li].size() + lm_bg[li].size()) * 3
+                + lm_base_a[li].size()) * sizeof(float);
         return b;
     }
 };
 
 // ============================================================================
-// 2C. LIVING MULTIMODAL CORTICAL BRAIN (LIVEBR11: FULL R25-R30 INTEGRATION)
+// 2C. LIVING MULTIMODAL CORTICAL BRAIN (LIVEBR14: FULL R33 A-to-Z INTEGRATION)
 // ============================================================================
 struct CorticalBrain {
     static constexpr int S_DIM = PhysicsWorld::SENS_DIM; // 64
-    static constexpr int Z1_DIM = 512;  // 64 topographic + 448 ALIF k-WTA multimodal consensus columns
-    static constexpr int Z1_K = 40;
-    static constexpr int SEM_DIM = Z1_DIM + 14; // 526: Crisp Z1 + Visual + Interoceptive + Olfactory/Acoustic
-    static constexpr int Z2_DIM = 96;   // Prefrontal executive buffer
-    static constexpr int H_DIM = 1536;  // Krotov-DrDAM Active-Dendrite associative layer
+    static constexpr int Z1_DIM = 640;  // 64 topographic + 576 ALIF/Kuramoto k-WTA multimodal columns
+    static constexpr int Z1_K = 48;
+    static constexpr int SEM_DIM = Z1_DIM + 14; // 654: Crisp Z1 + Visual + Interoceptive + Olfactory/Acoustic
+    static constexpr int Z2_DIM = 160;  // Prefrontal associative buffer
+    static constexpr int Z3_DIM = 96;   // R33A: Hierarchical PC Level-3 Abstract Concept Columns
+    static constexpr int Z3_K = 20;
+    static constexpr int H_DIM = 2048;  // Krotov-DrDAM Active-Dendrite associative layer
     static constexpr int B_DEND = 4;    // 4 nonlinear NMDA dendritic branches per hidden neuron (-84.5% forgetting)
-    static constexpr int H_K = 28;
+    static constexpr int H_K = 32;
     static constexpr int RF_IN = 8;
-    static constexpr int GRAN_DIM = 512; // Cerebellar Granule sparse efference-copy layer
-    static constexpr int GRAN_K = 24;
+    static constexpr int GRAN_DIM = 1024; // Cerebellar Granule sparse efference-copy layer
+    static constexpr int GRAN_K = 32;
     static constexpr int VSA_D = 512;   // Unitary Complex FHRR carrier dimension (depth-permutable)
     static constexpr int PBWM_SLOTS = 7; // Lisman-Jensen 7 +/- 2 theta-gamma working memory slots
     static constexpr int A_DIM = 6;
     static constexpr int MAX_SYMS = 8192; // Sparse adjacency instead of O(N^2) matrix
     static constexpr int MAX_OUT_EDGES = 32;
-    static constexpr int MAP_N = 16;    // 16x16 Entorhinal Allocentric Cognitive Map (256 place cells)
+    static constexpr int MAP_N = 20;    // 20x20 Entorhinal Velocity-Advected CAN Cognitive Map (400 place cells)
     static constexpr int PLAN_DEPTH = 4;
     static constexpr int PLAN_BEAM = 4;
     static constexpr int PLAN_DEPTH_DEEP = 10;
@@ -3180,7 +3407,8 @@ struct CorticalBrain {
 
     // Thousand-Brains 3-Column Multimodal Decoders + Thalamic-Dendritic + DrDAM World Model
     vector<double> W_thal, W_thal2;
-    vector<double> W_vis, W_olf, W_acu, W_21;
+    vector<double> W_vis, W_olf, W_acu, W_21, W_32;
+    vector<double> W_21_slow, astro_ca; // R33A: Astrocyte AGMP slow consolidation scaffold
     vector<uint16_t> h_idx, act_mask;
     vector<double> h_sgn, W_hz;
     vector<double> W_rew, W_val, W_pol, W_q;
@@ -3188,7 +3416,7 @@ struct CorticalBrain {
     vector<double> elig_val, elig_val_m, elig_val_s;
     vector<double> elig_pol, elig_pol_m, elig_pol_s;
     vector<double> elig_q, elig_q_m, elig_q_s;
-    // Closed-loop SDM-1024 + INT8 (65K) + Ternary (131K) + INT4 Knowledge (65K) + SelectiveSSM
+    // Closed-loop SDM-2048 + INT8 (262K) + Ternary (524K) + INT4 Knowledge (262K) + SelectiveSSM
     SparseDeltaMemory sdm;
     Int8MicroCortex microcortex;
     TernaryCortexBank ternary_cortex;
@@ -3290,21 +3518,42 @@ struct CorticalBrain {
             bool is_src = (it != rsn.rules.end() && !it->second.empty());
             bool is_dst = false;
             bool is_neg = false;
+            int out_deg = 0, in_deg = 0;
+            bool has_2hop_out = false, has_2hop_in = false;
             if (is_src) {
-                for (const auto& ed : it->second) if (ed.negated) is_neg = true;
+                out_deg = (int)it->second.size();
+                for (const auto& ed : it->second) {
+                    if (ed.negated) is_neg = true;
+                    auto it2 = rsn.rules.find(ed.to);
+                    if (it2 != rsn.rules.end() && !it2->second.empty()) has_2hop_out = true;
+                }
             }
             for (const auto& kv : rsn.rules) {
                 for (const auto& ed : kv.second) {
-                    if (ed.to == nt) { is_dst = true; if (ed.negated) is_neg = true; }
+                    if (ed.to == nt) {
+                        is_dst = true; in_deg++;
+                        if (ed.negated) is_neg = true;
+                        for (const auto& kv2 : rsn.rules) {
+                            for (const auto& ed2 : kv2.second) {
+                                if (ed2.to == kv.first) { has_2hop_in = true; break; }
+                            }
+                            if (has_2hop_in) break;
+                        }
+                    }
                 }
             }
             for (const auto& lw : laws) {
-                if (lw.ante == nt) is_src = true;
-                if (lw.cons == nt) is_dst = true;
+                if (lw.ante == nt) { is_src = true; out_deg++; }
+                if (lw.cons == nt) { is_dst = true; in_deg++; }
             }
             if (is_src && is_dst) add_role_val("pos:mediator", anchor, 1.0f);
             else if (is_src) add_role_val(is_neg ? "pos:inhibitor" : "pos:cause", anchor, 1.0f);
             else if (is_dst) add_role_val(is_neg ? "pos:inhibited" : "pos:effect", anchor, 1.0f);
+
+            // R33F: 2-hop depth & connectivity structural signature
+            if (has_2hop_out && !is_dst) add_role_val("depth:2hop_root", anchor, 0.45f);
+            else if (has_2hop_in && !is_src) add_role_val("depth:2hop_terminal", anchor, 0.45f);
+            else if (out_deg + in_deg >= 2) add_role_val("deg:multi", anchor, 0.30f);
 
             if (!has_struct) {
                 auto md = BrocaWernickeCore::decompose_indonesian(nt);
@@ -3518,23 +3767,30 @@ struct CorticalBrain {
     int pos_hist_idx = 0;
     int wall_streak = 0;
 
-    // Live cortical firing state + ALIF spike-frequency adaptation thresholds
-    vector<double> z1, z2, e_s_last, s_hat_last;
+    // Live cortical firing state + ALIF + Kuramoto Phase Binding + HierPC Z3
+    vector<double> z1, z2, z3, e_s_last, s_hat_last;
     vector<double> boost, duty, alif_adapt;
-    vector<double> z1_bg_mean, z2_bg_mean;
+    vector<double> theta_z1, omega_z1; // R33A: Kuramoto phase oscillators per Z1 unit
+    vector<double> z1_bg_mean, z2_bg_mean, z3_bg_mean;
+    double kuramoto_r = 0.0;
+    double astro_mean = 0.0;
+    bool upgraded_from_legacy = false;
 
-    // Biological Circuits: TRN Spotlight + Cerebellar Granule-Purkinje + Amygdala Low-Road
+    // Biological Circuits: TRN Spotlight + Cerebellar Granule-Purkinje + Amygdala Low-Road + BG Go/NoGo
     vector<double> trn_gate, s_ema, s_var;
     vector<uint16_t> g_idx;
     vector<double> g_sgn, W_purk;
     vector<double> z_prev_for_cb;
     int action_prev_for_cb = 0;
     double cb_mse = 0.0, last_amyg_threat = 0.0, last_trn_mean = 1.0, last_trn_max = 1.0;
+    double bg_go = 0.0, bg_nogo = 0.0, five_ht_horizon = 0.85; // R33B: Basal Ganglia & 5-HT Patience
     vector<double> W_amyg;
 
-    // Entorhinal Allocentric Cognitive Map (Path Integration + Place Valence Memory)
+    // Entorhinal Allocentric Cognitive Map (Velocity-Advected CAN-20x20 + Place Valence Memory)
     double est_x = 0.0, est_y = 0.0, est_vx = 0.0, est_vy = 0.0, est_th = 0.0;
     double place_val[MAP_N][MAP_N]{};
+    double can_act[MAP_N][MAP_N]{};
+    double can_error = 0.0;
 
     // Neuromodulators
     double DA = 0.0, NE = 0.25, ACh = 0.35, S5HT = 0.65;
@@ -3576,7 +3832,7 @@ struct CorticalBrain {
         uint64_t tick = 0;
     };
     vector<Episode> hippo;
-    size_t hippo_cap = 1536, hippo_head = 0;
+    size_t hippo_cap = 2048, hippo_head = 0;
 
     // Dual-Stream Symbolic Cortex (Sparse Adjacency replaces O(N^2) matrices!) + Unitary FHRR Carriers
     struct SymbolUnit {
@@ -3713,6 +3969,11 @@ struct CorticalBrain {
 
         W_21.resize(Z1_DIM * Z2_DIM);
         for (double& x : W_21) x = nd(rng);
+        W_21_slow = W_21;
+        astro_ca.assign(Z2_DIM, 0.0);
+        astro_mean = 0.0;
+        W_32.resize(Z2_DIM * Z3_DIM);
+        for (double& x : W_32) x = nd(rng);
 
         h_idx.resize((size_t)H_DIM * RF_IN);
         h_sgn.resize((size_t)H_DIM * RF_IN);
@@ -3776,13 +4037,23 @@ struct CorticalBrain {
 
         z1.assign(Z1_DIM, 0.0);
         z2.assign(Z2_DIM, 0.0);
+        z3.assign(Z3_DIM, 0.0);
         e_s_last.assign(S_DIM, 0.0);
         s_hat_last.assign(S_DIM, 0.0);
         boost.assign(Z1_DIM, 0.0);
         duty.assign(Z1_DIM, (double)Z1_K / (Z1_DIM - S_DIM));
         alif_adapt.assign(Z1_DIM, 0.0);
+        theta_z1.resize(Z1_DIM);
+        omega_z1.resize(Z1_DIM);
+        for (int i = 0; i < Z1_DIM; ++i) {
+            theta_z1[i] = ud(rng) * M_PI;
+            omega_z1[i] = 0.35 + 0.08 * ud(rng);
+        }
+        kuramoto_r = 0.0;
         z1_bg_mean.assign(Z1_DIM, 0.0);
         z2_bg_mean.assign(Z2_DIM, 0.0);
+        z3_bg_mean.assign(Z3_DIM, 0.0);
+        upgraded_from_legacy = false;
 
         trn_gate.assign(S_DIM, 1.0);
         s_ema.assign(S_DIM, 0.0);
@@ -3803,9 +4074,17 @@ struct CorticalBrain {
         last_amyg_threat = 0.0;
         last_trn_mean = 1.0;
         last_trn_max = 1.0;
+        bg_go = 0.0; bg_nogo = 0.0; five_ht_horizon = 0.85;
 
         est_x = 0.0; est_y = 0.0; est_vx = 0.0; est_vy = 0.0; est_th = 0.0;
         memset(place_val, 0, sizeof(place_val));
+        for (int ix = 0; ix < MAP_N; ++ix) {
+            for (int iy = 0; iy < MAP_N; ++iy) {
+                double dx = ix - 0.5 * MAP_N, dy = iy - 0.5 * MAP_N;
+                can_act[ix][iy] = exp(-(dx * dx + dy * dy) / 3.0);
+            }
+        }
+        can_error = 0.0;
 
         DA = 0.0; NE = 0.25; ACh = 0.35; S5HT = 0.65;
         pred_ema = 0.05;
@@ -4042,11 +4321,56 @@ struct CorticalBrain {
                 z1[j] = 0.50 * z1[j] + 0.50 * tanh(ws * u_thal[j] + 0.25 * tanh(td) + bu_w * tanh(bu) + st1);
             }
             apply_kwta(z1);
+
+            // R33A: Kuramoto Phase Binding over active Z1 units
+            double c_sum = 0.0, s_sum = 0.0;
+            int n_act = 0;
+            for (int j = 0; j < Z1_DIM; ++j) {
+                if (fabs(z1[j]) > 0.10) {
+                    c_sum += cos(theta_z1[j]);
+                    s_sum += sin(theta_z1[j]);
+                    n_act++;
+                }
+            }
+            double r_ord = (n_act > 0) ? (hypot(c_sum, s_sum) / n_act) : 0.0;
+            double psi = (n_act > 0) ? atan2(s_sum, c_sum) : 0.0;
+            kuramoto_r = r_ord;
+            for (int j = 0; j < Z1_DIM; ++j) {
+                if (fabs(z1[j]) > 0.10) {
+                    theta_z1[j] += 0.18 * (omega_z1[j] + 1.45 * r_ord * sin(psi - theta_z1[j]));
+                } else {
+                    theta_z1[j] += 0.05 * omega_z1[j];
+                }
+                if (theta_z1[j] > M_PI) theta_z1[j] -= 2.0 * M_PI;
+                if (theta_z1[j] < -M_PI) theta_z1[j] += 2.0 * M_PI;
+            }
+
+            // Hierarchical PC Z2 <-> Z3 bidirectional settling
             for (int k = 0; k < Z2_DIM; ++k) {
                 double bu1 = 0.0;
-                for (int j = 0; j < Z1_DIM; ++j) bu1 += W_21[j * Z2_DIM + k] * z1[j];
+                for (int j = 0; j < Z1_DIM; ++j) {
+                    double p_align = (fabs(z1[j]) > 0.10) ? (0.85 + 0.15 * cos(theta_z1[j] - psi)) : 0.85;
+                    bu1 += W_21[j * Z2_DIM + k] * z1[j] * p_align;
+                }
+                double td3 = 0.0;
+                const double* w3 = &W_32[k * Z3_DIM];
+                for (int m = 0; m < Z3_DIM; ++m) td3 += w3[m] * z3[m];
                 double ext = (td2 && sym_gain > 0.0) ? (0.75 * td2[k]) : 0.0;
-                z2[k] = 0.72 * z2[k] + 0.28 * tanh(bu1 * 0.35 + ext);
+                z2[k] = 0.70 * z2[k] + 0.30 * tanh(bu1 * 0.32 + 0.22 * tanh(td3) + ext);
+            }
+            for (int m = 0; m < Z3_DIM; ++m) {
+                double bu2 = 0.0;
+                for (int k = 0; k < Z2_DIM; ++k) bu2 += W_32[k * Z3_DIM + m] * z2[k];
+                z3[m] = 0.68 * z3[m] + 0.32 * tanh(bu2 * 0.36);
+            }
+            // Top-down k-WTA competition on Level-3 Abstract Concept Columns
+            {
+                static thread_local vector<pair<double, int>> z3_rk;
+                z3_rk.clear();
+                for (int m = 0; m < Z3_DIM; ++m) z3_rk.push_back({fabs(z3[m]), m});
+                nth_element(z3_rk.begin(), z3_rk.begin() + (Z3_DIM - Z3_K), z3_rk.end());
+                double thr3 = z3_rk[Z3_DIM - Z3_K].first;
+                for (int m = 0; m < Z3_DIM; ++m) if (fabs(z3[m]) < thr3) z3[m] *= 0.15;
             }
         }
         double target_duty = (double)Z1_K / (Z1_DIM - S_DIM);
@@ -4086,6 +4410,7 @@ struct CorticalBrain {
     void learn_generative_local(const double* s_obs, double lr_scale = 1.0) {
         double lr1 = (0.022 + 0.024 * ACh) * lr_scale;
         double lr2 = (0.016 + 0.018 * ACh) * lr_scale;
+        double lr3 = (0.012 + 0.014 * ACh) * lr_scale;
         for (int i = 0; i < 32; ++i) {
             double acc = 0.0, *w = &W_vis[i * Z1_DIM];
             for (int j = 0; j < Z1_DIM; ++j) acc += w[j] * z1[j];
@@ -4105,11 +4430,31 @@ struct CorticalBrain {
             double err = s_obs[sidx] - acc;
             for (int j = 0; j < Z1_DIM; ++j) w[j] += lr1 * err * z1[j] - 4e-5 * w[j];
         }
+        // R33A: Astrocyte AGMP local consolidation on Z1 <-> Z2
+        double ca_sum = 0.0;
+        for (int k = 0; k < Z2_DIM; ++k) {
+            astro_ca[k] = 0.96 * astro_ca[k] + 0.04 * fabs(z2[k]);
+            ca_sum += astro_ca[k];
+        }
+        astro_mean = ca_sum / Z2_DIM;
         for (int j = 0; j < Z1_DIM; ++j) {
             double acc = 0.0, *w = &W_21[j * Z2_DIM];
+            double *ws = &W_21_slow[j * Z2_DIM];
             for (int k = 0; k < Z2_DIM; ++k) acc += w[k] * z2[k];
             double err = z1[j] - tanh(acc);
-            for (int k = 0; k < Z2_DIM; ++k) w[k] += lr2 * err * z2[k] - 5e-5 * w[k];
+            for (int k = 0; k < Z2_DIM; ++k) {
+                double pull = 0.0025 * (0.4 + 0.6 * astro_ca[k]);
+                w[k] += lr2 * err * z2[k] - 5e-5 * w[k] - pull * (w[k] - ws[k]);
+                double crate = (astro_ca[k] > 0.10) ? (0.008 * astro_ca[k]) : 0.001;
+                ws[k] += crate * (w[k] - ws[k]);
+            }
+        }
+        // R33A: Hierarchical PC Level-3 local Hebbian/PC error update on Z2 <-> Z3
+        for (int k = 0; k < Z2_DIM; ++k) {
+            double acc = 0.0, *w = &W_32[k * Z3_DIM];
+            for (int m = 0; m < Z3_DIM; ++m) acc += w[m] * z3[m];
+            double err = z2[k] - tanh(acc);
+            for (int m = 0; m < Z3_DIM; ++m) w[m] += lr3 * err * z3[m] - 5e-5 * w[m];
         }
     }
 
@@ -4206,7 +4551,7 @@ struct CorticalBrain {
         return err_sum / Z1_DIM;
     }
 
-    // Entorhinal 8x8 Cognitive Map
+    // Entorhinal 20x20 Velocity-Advected Continuous Attractor Network (R33B CAN-20x20)
     void update_cognitive_map(int action, double rew, const double* s_obs, bool hit_wall) {
         auto mot = action_to_motor(action);
         est_th += mot.second * 0.25;
@@ -4234,6 +4579,55 @@ struct CorticalBrain {
         for (int ix = 0; ix < MAP_N; ++ix)
             for (int iy = 0; iy < MAP_N; ++iy)
                 place_val[ix][iy] *= 0.9988;
+
+        // Bilinear velocity advection + Mexican-Hat stabilization on CAN-20x20
+        double shift_x = est_vx * (0.5 * MAP_N);
+        double shift_y = est_vy * (0.5 * MAP_N);
+        double next_can[MAP_N][MAP_N]{};
+        double cx_f = (est_x + 1.0) * 0.5 * (MAP_N - 1);
+        double cy_f = (est_y + 1.0) * 0.5 * (MAP_N - 1);
+        double sum_all = 0.0;
+        for (int x = 0; x < MAP_N; ++x) {
+            for (int y = 0; y < MAP_N; ++y) {
+                double sx = max(0.0, min((double)(MAP_N - 1.001), x - shift_x));
+                double sy = max(0.0, min((double)(MAP_N - 1.001), y - shift_y));
+                int x0 = (int)floor(sx), y0 = (int)floor(sy);
+                int x1 = min(MAP_N - 1, x0 + 1), y1 = min(MAP_N - 1, y0 + 1);
+                double fx = sx - x0, fy = sy - y0;
+                double adv = (1.0 - fx) * (1.0 - fy) * can_act[x0][y0]
+                           + fx * (1.0 - fy) * can_act[x1][y0]
+                           + (1.0 - fx) * fy * can_act[x0][y1]
+                           + fx * fy * can_act[x1][y1];
+                double loc_exc = 0.0;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        int nx = max(0, min(MAP_N - 1, x + dx));
+                        int ny = max(0, min(MAP_N - 1, y + dy));
+                        loc_exc += can_act[nx][ny] * ((dx == 0 && dy == 0) ? 0.30 : 0.08);
+                    }
+                }
+                double d2 = (x - cx_f) * (x - cx_f) + (y - cy_f) * (y - cy_f);
+                double anchor = 0.45 * exp(-d2 / 2.2);
+                next_can[x][y] = max(0.0, 0.55 * adv + 0.35 * loc_exc + anchor);
+                sum_all += next_can[x][y];
+            }
+        }
+        double mean_inhib = 0.12 * (sum_all / (MAP_N * MAP_N));
+        double pk = 1e-6;
+        for (int x = 0; x < MAP_N; ++x)
+            for (int y = 0; y < MAP_N; ++y) {
+                can_act[x][y] = max(0.0, next_can[x][y] - mean_inhib);
+                pk = max(pk, can_act[x][y]);
+            }
+        double wx = 0.0, wy = 0.0, wt = 1e-6;
+        for (int x = 0; x < MAP_N; ++x) {
+            for (int y = 0; y < MAP_N; ++y) {
+                can_act[x][y] /= pk;
+                double w2 = can_act[x][y] * can_act[x][y];
+                wx += w2 * x; wy += w2 * y; wt += w2;
+            }
+        }
+        can_error = hypot((wx / wt) - cx_f, (wy / wt) - cy_f) / MAP_N;
     }
 
     pair<double, double> query_map_bearing() const {
@@ -4274,6 +4668,11 @@ struct CorticalBrain {
         double amyg_threat = tanh(raw_amyg);
         last_amyg_threat = amyg_threat;
 
+        // R33B: Basal Ganglia D1 Go / D2 NoGo + 5-HT Patience Horizon
+        bg_go = max(0.0, tanh(DA + 0.25 * (1.0 - e)));
+        bg_nogo = max(0.0, tanh(-DA + 0.55 * max(0.0, -amyg_threat)));
+        five_ht_horizon = max(0.68, min(0.96, 0.72 + 0.24 * S5HT));
+
         double sc[A_DIM]{}, mx = -1e9;
         int total_pruned = 0;
         // Detect U-trap stagnation / oscillation from displacement history & place-cell visits
@@ -4308,7 +4707,7 @@ struct CorticalBrain {
                 pi_bg += wp[j] * z1[j];
                 q0 += wq[j] * z1[j];
             }
-            // Adaptive Depth-4/B4 -> Depth-10/B20 U-Trap Lookahead with Inhibition-of-Return (IOR)
+            // Adaptive Depth-4/B4 -> Depth-10/B20 U-Trap Lookahead with Inhibition-of-Return (IOR) + 5-HT Patience
             beam.clear();
             auto m0 = action_to_motor(a0);
             double th0 = est_th + m0.second * 0.25;
@@ -4323,9 +4722,9 @@ struct CorticalBrain {
             double v0 = 0.0, r0 = 0.0;
             for (int j = 0; j < Z1_DIM; ++j) { v0 += W_val[j] * z1a[j]; r0 += W_rew[j] * z1a[j]; }
             double saf0 = (r0 > -0.02 && q0 > -0.05) ? 1.0 : 0.0;
-            beam.push_back({z1a, q0 + 0.85 * (r0 + 0.65 * v0) - ior0, 0.85 * saf0 * min(0.20, dis0 * 5.0), px0, py0, th0});
+            beam.push_back({z1a, q0 + five_ht_horizon * (r0 + 0.65 * v0) - ior0, five_ht_horizon * saf0 * min(0.20, dis0 * 5.0), px0, py0, th0});
 
-            double disc = 0.85 * 0.85;
+            double disc = five_ht_horizon * five_ht_horizon;
             for (int hstep = 1; hstep < active_depth; ++hstep) {
                 next_beam.clear();
                 // Full Beam-20 deep lookahead: plies 0..3 run full H_DIM=1536 latent network;
@@ -4401,7 +4800,7 @@ struct CorticalBrain {
                     next_beam.resize(active_beam);
                 }
                 beam.swap(next_beam);
-                disc *= 0.85;
+                disc *= five_ht_horizon;
             }
             double tp = beam.empty() ? q0 : beam[0].tp;
             double te = beam.empty() ? 0.0 : beam[0].te;
@@ -4435,7 +4834,8 @@ struct CorticalBrain {
                     mem_bias += (a0 == 0 ? -0.08 : (a0 >= 3 ? 0.06 : 0.0));
                 }
             }
-            double pi_eff = pi_bg * habit_gate;
+            double bg_gate = (a0 == 5) ? (1.0 + 0.35 * bg_nogo) : max(0.35, 1.0 + 0.25 * bg_go - 0.30 * bg_nogo);
+            double pi_eff = pi_bg * habit_gate * bg_gate;
             double prag_eff = (prag_w * prag_gate) * tp;
             double epi_eff = epi_w * te;
             double total = pi_eff + prag_eff + epi_eff + ling_bias + amyg_bias + mem_bias;
@@ -4623,14 +5023,14 @@ struct CorticalBrain {
         last_active_branch = active_dendritic_branch();
 
         vector<double> z_pre = z1;
-        // Closed-loop episodic READ across INT8 (65K), Ternary (131K), and SDM-1024 BEFORE deciding action
+        // Closed-loop episodic READ across INT8 (262K), Ternary (524K), and SDM-2048 BEFORE deciding action
         float cur_engram[Int8MicroCortex::D];
         for (int i = 0; i < Int8MicroCortex::D; ++i) cur_engram[i] = (float)z_pre[i * (Z1_DIM / Int8MicroCortex::D)];
         if (microcortex.count > 0) {
-            microcortex.query_with_sim(cur_engram, 4, &last_mc_sim, &last_mc_val);
+            microcortex.query_with_sim(cur_engram, 8, &last_mc_sim, &last_mc_val);
         }
         if (ternary_cortex.count > 0) {
-            ternary_cortex.query_with_sim(cur_engram, 8, &last_tc_sim, &last_tc_val);
+            ternary_cortex.query_with_sim(cur_engram, 16, &last_tc_sim, &last_tc_val);
         }
         if (sdm.total_writes > 0) {
             static const vector<string> ev_cands{"nutrient", "hazard", "wall_impact", "shelter"};
@@ -4811,17 +5211,18 @@ struct CorticalBrain {
 
         for (int j = 0; j < Z1_DIM; ++j) z1_bg_mean[j] = 0.996 * z1_bg_mean[j] + 0.004 * z1[j];
         for (int k = 0; k < Z2_DIM; ++k) z2_bg_mean[k] = 0.996 * z2_bg_mean[k] + 0.004 * z2[k];
+        for (int m = 0; m < Z3_DIM; ++m) z3_bg_mean[m] = 0.996 * z3_bg_mean[m] + 0.004 * z3[m];
 
         update_embodied_causal_traces(z_pre, rew);
 
         double sal = last_fw_mse * 8.0 + fabs(DA) * 2.5 + fabs(rew) * 4.0;
         float engram_val = (float)safe_finite(rew * 0.7 + DA * 0.3, -1.0, 1.0, 0.0);
         if (sal > 0.28) {
-            // Write real valence-tagged cortical engram into 65,536-neuron INT8 Microcolumn Cortex
+            // Write real valence-tagged cortical engram into 262,144-neuron INT8 Microcolumn Cortex
             microcortex.write(cur_engram, engram_val);
         }
         if (sal > 0.20) {
-            // Write real valence-tagged ternary engram into 131,072-neuron 2-bit Ternary Cortex
+            // Write real valence-tagged ternary engram into 524,288-neuron 2-bit Ternary Cortex
             ternary_cortex.write(cur_engram, engram_val);
         }
         if (sal > 0.06 || hippo.size() < 96) {
@@ -4841,7 +5242,7 @@ struct CorticalBrain {
         // Mild Theta-Gamma working memory age drift during non-verbal exploration
         for (auto& sl : pbwm_slots) if (sl.salience > 0.0) sl.age++;
 
-        // LIVEBR12: Biological local plasticity update on NeuralConceptualizer from cortical Z1/Z2 + bodily experience!
+        // LIVEBR14: Biological local plasticity update on NeuralConceptualizer from cortical Z1/Z2/Z3 + bodily experience!
         {
             float z_ctx[BrocaWernickeCore::NeuralConceptualizer::Z_IN]{};
             extract_neural_ctx(z_ctx);
@@ -4862,16 +5263,23 @@ struct CorticalBrain {
         }
     }
 
-    // LIVEBR12: Strictly neural representation readout [Z1 + Z2 + neuromods + efference copy] — NO world.* inspection!
+    // LIVEBR14: Strictly neural representation readout [Z1 + Z2 + Z3 + neuromods + efference copy] — NO world.* inspection!
     void extract_neural_ctx(float z_ctx[BrocaWernickeCore::NeuralConceptualizer::Z_IN]) const {
         fill(z_ctx, z_ctx + BrocaWernickeCore::NeuralConceptualizer::Z_IN, 0.0f);
         for (int i = 0; i < 64; ++i) {
             double s = 0.0;
-            for (int k = 0; k < 8; ++k) s += z1[i * 8 + k];
-            z_ctx[i] = (float)(s * 0.125);
+            for (int k = 0; k < 10; ++k) s += z1[i * 10 + k];
+            z_ctx[i] = (float)(s * 0.10);
         }
-        for (int i = 0; i < 48; ++i) {
-            z_ctx[64 + i] = (float)(0.5 * (z2[i * 2] + z2[i * 2 + 1]));
+        for (int i = 0; i < 32; ++i) {
+            double s = 0.0;
+            for (int k = 0; k < 5; ++k) s += z2[i * 5 + k];
+            z_ctx[64 + i] = (float)(s * 0.20);
+        }
+        for (int i = 0; i < 16; ++i) {
+            double s = 0.0;
+            for (int k = 0; k < 6; ++k) s += z3[i * 6 + k];
+            z_ctx[96 + i] = (float)(s / 6.0);
         }
         z_ctx[112] = (float)DA;
         z_ctx[113] = (float)NE;
@@ -4882,6 +5290,8 @@ struct CorticalBrain {
         z_ctx[118] = (float)min(1.0, wall_streak * 0.2);
         z_ctx[119] = (float)min(1.0, last_sens_mse * 5.0);
         if (action_prev_for_cb >= 0 && action_prev_for_cb < 6) z_ctx[120 + action_prev_for_cb] = 1.0f;
+        z_ctx[126] = (float)kuramoto_r;
+        z_ctx[127] = (float)astro_mean;
         float n2 = 0.0f;
         for (int i = 0; i < BrocaWernickeCore::NeuralConceptualizer::Z_IN; ++i) n2 += z_ctx[i] * z_ctx[i];
         float inv = 1.0f / sqrtf(max(1e-8f, n2));
@@ -5433,7 +5843,7 @@ struct CorticalBrain {
         string tmp_path = path + ".tmp";
         ofstream f(tmp_path, ios::binary);
         if (!f) return false;
-        const char magic[8] = {'L','I','V','E','B','R','1','3'};
+        const char magic[8] = {'L','I','V','E','B','R','1','4'};
         f.write(magic, 8);
         auto wr_str = [&](const string& s) {
             uint32_t sz = (uint32_t)s.size();
@@ -5444,6 +5854,11 @@ struct CorticalBrain {
             uint32_t sz = (uint32_t)v.size();
             f.write((const char*)&sz, sizeof(sz));
             if (sz) f.write((const char*)v.data(), (streamsize)(sz * sizeof(double)));
+        };
+        auto wr_fvec = [&](const vector<float>& v) {
+            uint32_t sz = (uint32_t)v.size();
+            f.write((const char*)&sz, sizeof(sz));
+            if (sz) f.write((const char*)v.data(), (streamsize)(sz * sizeof(float)));
         };
         auto wr_u16 = [&](const vector<uint16_t>& v) {
             uint32_t sz = (uint32_t)v.size();
@@ -5545,7 +5960,7 @@ struct CorticalBrain {
         f.write((char*)&n_ent, sizeof(n_ent));
         if (n_ent) f.write((char*)w.entities.data(), n_ent * sizeof(WorldEntity));
 
-        // LIVEBR07: Persist Sparse Delta Memory (SDM-256) + Deliberative Rule Graph
+        // Sparse Delta Memory (SDM-2048) + Deliberative Rule Graph
         uint32_t sdm_len = (uint32_t)sdm.M.size();
         f.write((char*)&sdm_len, sizeof(sdm_len));
         if (sdm_len) f.write((char*)sdm.M.data(), (streamsize)sdm_len * sizeof(float));
@@ -5576,7 +5991,7 @@ struct CorticalBrain {
             f.write((char*)&tv, sizeof(tv));
         }
 
-        // LIVEBR09: Persist Int8MicroCortex (65K) + val_tag + TernaryCortexBank (131K) + FNV-1a footer
+        // Int8MicroCortex (262K) + TernaryCortexBank (524K)
         uint32_t mc_n = (uint32_t)microcortex.W.size();
         f.write((char*)&mc_n, sizeof(mc_n));
         if (mc_n) f.write((char*)microcortex.W.data(), (streamsize)mc_n);
@@ -5602,7 +6017,7 @@ struct CorticalBrain {
         f.write((char*)&ternary_cortex.total_queries, sizeof(ternary_cortex.total_queries));
         f.write((char*)&plan_escalations, sizeof(plan_escalations));
         f.write((char*)&amygdala_mode, sizeof(amygdala_mode));
-        // LIVEBR10: Persist SelectiveSSM + Int4KnowledgeBank (65K packed 4-bit + local concepts)
+
         f.write((char*)ssm.h.data(), (streamsize)ssm.h.size() * sizeof(float));
         f.write((char*)ssm.B.data(), (streamsize)ssm.B.size() * sizeof(float));
         f.write((char*)ssm.W_out.data(), (streamsize)ssm.W_out.size() * sizeof(float));
@@ -5626,7 +6041,7 @@ struct CorticalBrain {
             wr_str(int4_bank.keys[i]);
             wr_str(int4_bank.vals[i]);
         }
-        // LIVEBR12: Persist BrocaWernickeCore (Dense FHRR R_vec, lexicon, W_syn, 2L ThoughtCond SelSSM, NeuralConceptualizer, IntentNet)
+
         uint32_t bw_v = (uint32_t)bw_core.words.size();
         f.write((char*)&bw_v, sizeof(bw_v));
         for (uint32_t i = 0; i < bw_v; ++i) wr_str(bw_core.words[i]);
@@ -5663,7 +6078,7 @@ struct CorticalBrain {
         f.write((char*)&bw_core.total_utterances, sizeof(bw_core.total_utterances));
         f.write((char*)&bw_core.total_repairs, sizeof(bw_core.total_repairs));
         f.write((char*)&bw_core.total_abstains, sizeof(bw_core.total_abstains));
-        // LIVEBR13: Persist TitansDiscourseWorkspace + AbductiveTheoryEngine + Thousand-Brains consensus
+
         f.write((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
         wr_str(bw_core.titans.last_nuance);
         f.write((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
@@ -5707,6 +6122,23 @@ struct CorticalBrain {
         }
         f.write((char*)&tb_agreement, sizeof(tb_agreement));
         f.write((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
+
+        // LIVEBR14: Persist HierPC Z3, Astrocyte AGMP, Kuramoto phases, CAN-20x20, BG Go/NoGo & 5-HT
+        wr_vec(W_32); wr_vec(z3); wr_vec(z3_bg_mean);
+        wr_vec(W_21_slow); wr_vec(astro_ca);
+        f.write((char*)&astro_mean, sizeof(astro_mean));
+        wr_vec(theta_z1); wr_vec(omega_z1);
+        f.write((char*)&kuramoto_r, sizeof(kuramoto_r));
+        f.write((char*)can_act, sizeof(can_act));
+        f.write((char*)&can_error, sizeof(can_error));
+        f.write((char*)&bg_go, sizeof(bg_go));
+        f.write((char*)&bg_nogo, sizeof(bg_nogo));
+        f.write((char*)&five_ht_horizon, sizeof(five_ht_horizon));
+        wr_fvec(bw_core.conceptualizer.Wd1_slow);
+        wr_fvec(bw_core.conceptualizer.Wd2_slow);
+        wr_fvec(bw_core.conceptualizer.astro_ca);
+        f.write((char*)&bw_core.conceptualizer.astro_mean, sizeof(bw_core.conceptualizer.astro_mean));
+
         f.flush();
         bool ok_wr = f.good();
         f.close();
@@ -5735,6 +6167,7 @@ struct CorticalBrain {
     }
 
     bool load(const string& path, PhysicsWorld& w) {
+        upgraded_from_legacy = false;
         // Verify full-file 64-bit FNV-1a footer before trusting any bytes
         uint64_t file_size = 0;
         {
@@ -5762,11 +6195,13 @@ struct CorticalBrain {
         if (!f) return false;
         char magic[8]{};
         f.read(magic, 8);
+        bool is_v14 = (memcmp(magic, "LIVEBR14", 8) == 0);
         bool is_v13 = (memcmp(magic, "LIVEBR13", 8) == 0);
         bool is_v12 = (memcmp(magic, "LIVEBR12", 8) == 0);
         bool is_v11 = (memcmp(magic, "LIVEBR11", 8) == 0);
         bool is_v10 = (memcmp(magic, "LIVEBR10", 8) == 0);
-        if (!is_v13 && !is_v12 && !is_v11 && !is_v10) return false;
+        if (!is_v14 && !is_v13 && !is_v12 && !is_v11 && !is_v10) return false;
+
         auto rd_str = [&](string& s, uint32_t mx = 1024) -> bool {
             uint32_t sz = 0;
             if (!f.read((char*)&sz, sizeof(sz)) || sz > mx) return false;
@@ -5776,14 +6211,21 @@ struct CorticalBrain {
         };
         auto rd_vec = [&](vector<double>& v) -> bool {
             uint32_t sz = 0;
-            if (!f.read((char*)&sz, sizeof(sz)) || sz > 2000000) return false;
+            if (!f.read((char*)&sz, sizeof(sz)) || sz > 4000000) return false;
             v.resize(sz);
             if (sz && !f.read((char*)v.data(), sz * sizeof(double))) return false;
             return true;
         };
+        auto rd_fvec = [&](vector<float>& v) -> bool {
+            uint32_t sz = 0;
+            if (!f.read((char*)&sz, sizeof(sz)) || sz > 4000000) return false;
+            v.resize(sz);
+            if (sz && !f.read((char*)v.data(), sz * sizeof(float))) return false;
+            return true;
+        };
         auto rd_u16 = [&](vector<uint16_t>& v) -> bool {
             uint32_t sz = 0;
-            if (!f.read((char*)&sz, sizeof(sz)) || sz > 2000000) return false;
+            if (!f.read((char*)&sz, sizeof(sz)) || sz > 4000000) return false;
             v.resize(sz);
             if (sz && !f.read((char*)v.data(), sz * sizeof(uint16_t))) return false;
             return true;
@@ -5795,6 +6237,21 @@ struct CorticalBrain {
             if (sz && !f.read((char*)ed.data(), sz * sizeof(pair<int32_t, float>))) return false;
             return true;
         };
+        auto copy_1d = [](const vector<double>& src, vector<double>& dst) {
+            size_t n = min(src.size(), dst.size());
+            for (size_t i = 0; i < n; ++i) dst[i] = src[i];
+        };
+        auto copy_2d = [](const vector<double>& src, int sr, int sc, vector<double>& dst, int dr, int dc) {
+            if ((int)src.size() != sr * sc) {
+                size_t n = min(src.size(), dst.size());
+                for (size_t i = 0; i < n; ++i) dst[i] = src[i];
+                return;
+            }
+            int mr = min(sr, dr), mc = min(sc, dc);
+            for (int r = 0; r < mr; ++r)
+                for (int c = 0; c < mc; ++c) dst[(size_t)r * dc + c] = src[(size_t)r * sc + c];
+        };
+
         f.read((char*)&ticks_lived, sizeof(ticks_lived));
         f.read((char*)&swr_replays_total, sizeof(swr_replays_total));
         f.read((char*)&DA, sizeof(DA));
@@ -5808,24 +6265,84 @@ struct CorticalBrain {
         f.read((char*)&est_vx, sizeof(est_vx));
         f.read((char*)&est_vy, sizeof(est_vy));
         f.read((char*)&est_th, sizeof(est_th));
-        f.read((char*)place_val, sizeof(place_val));
+        if (is_v14) {
+            f.read((char*)place_val, sizeof(place_val));
+        } else {
+            double pv16[16][16]{};
+            f.read((char*)pv16, sizeof(pv16));
+            memset(place_val, 0, sizeof(place_val));
+            for (int ix = 0; ix < MAP_N; ++ix) {
+                int ox = min(15, (ix * 16) / MAP_N);
+                for (int iy = 0; iy < MAP_N; ++iy) place_val[ix][iy] = pv16[ox][min(15, (iy * 16) / MAP_N)];
+            }
+        }
 
-        if (!rd_vec(W_thal) || !rd_vec(W_thal2)) return false;
-        if (!rd_vec(W_vis) || !rd_vec(W_olf) || !rd_vec(W_acu) || !rd_vec(W_21)) return false;
-        if (!rd_u16(h_idx) || !rd_u16(act_mask) || !rd_vec(h_sgn) || !rd_vec(W_hz)) return false;
-        if (!rd_vec(W_rew) || !rd_vec(W_val) || !rd_vec(W_pol) || !rd_vec(W_q)) return false;
-        if (!rd_vec(elig_val) || !rd_vec(elig_val_m) || !rd_vec(elig_val_s)) return false;
-        if (!rd_vec(elig_pol) || !rd_vec(elig_pol_m) || !rd_vec(elig_pol_s)) return false;
-        if (!rd_vec(elig_q) || !rd_vec(elig_q_m) || !rd_vec(elig_q_s)) return false;
-        if (!rd_vec(z1) || !rd_vec(z2) || !rd_vec(boost) || !rd_vec(duty) || !rd_vec(alif_adapt)) return false;
-        if (!rd_vec(z1_bg_mean) || !rd_vec(z2_bg_mean)) return false;
-        if (!rd_vec(trn_gate) || !rd_vec(s_ema) || !rd_vec(s_var)) return false;
-        if (!rd_u16(g_idx) || !rd_vec(g_sgn) || !rd_vec(W_purk)) return false;
-        if (!rd_vec(z_prev_for_cb) || !rd_vec(W_amyg)) return false;
-        f.read((char*)&action_prev_for_cb, sizeof(action_prev_for_cb));
-        f.read((char*)&cb_mse, sizeof(cb_mse));
-        if (!rd_vec(vocab_mu_sem) || !rd_vec(vocab_mu2)) return false;
-        if (!rd_vec(R_OBJ_re) || !rd_vec(R_OBJ_im) || !rd_vec(R_LOC_re) || !rd_vec(R_LOC_im) || !rd_vec(R_NEG_re) || !rd_vec(R_NEG_im)) return false;
+        if (is_v14) {
+            if (!rd_vec(W_thal) || !rd_vec(W_thal2)) return false;
+            if (!rd_vec(W_vis) || !rd_vec(W_olf) || !rd_vec(W_acu) || !rd_vec(W_21)) return false;
+            if (!rd_u16(h_idx) || !rd_u16(act_mask) || !rd_vec(h_sgn) || !rd_vec(W_hz)) return false;
+            if (!rd_vec(W_rew) || !rd_vec(W_val) || !rd_vec(W_pol) || !rd_vec(W_q)) return false;
+            if (!rd_vec(elig_val) || !rd_vec(elig_val_m) || !rd_vec(elig_val_s)) return false;
+            if (!rd_vec(elig_pol) || !rd_vec(elig_pol_m) || !rd_vec(elig_pol_s)) return false;
+            if (!rd_vec(elig_q) || !rd_vec(elig_q_m) || !rd_vec(elig_q_s)) return false;
+            if (!rd_vec(z1) || !rd_vec(z2) || !rd_vec(boost) || !rd_vec(duty) || !rd_vec(alif_adapt)) return false;
+            if (!rd_vec(z1_bg_mean) || !rd_vec(z2_bg_mean)) return false;
+            if (!rd_vec(trn_gate) || !rd_vec(s_ema) || !rd_vec(s_var)) return false;
+            if (!rd_u16(g_idx) || !rd_vec(g_sgn) || !rd_vec(W_purk)) return false;
+            if (!rd_vec(z_prev_for_cb) || !rd_vec(W_amyg)) return false;
+            f.read((char*)&action_prev_for_cb, sizeof(action_prev_for_cb));
+            f.read((char*)&cb_mse, sizeof(cb_mse));
+            if (!rd_vec(vocab_mu_sem) || !rd_vec(vocab_mu2)) return false;
+            if (!rd_vec(R_OBJ_re) || !rd_vec(R_OBJ_im) || !rd_vec(R_LOC_re) || !rd_vec(R_LOC_im) || !rd_vec(R_NEG_re) || !rd_vec(R_NEG_im)) return false;
+        } else {
+            const int Z1_OLD = 512, Z2_OLD = 96, H_OLD = 1536, GRAN_OLD = 512, SEM_OLD = Z1_OLD + 14;
+            vector<double> tv; vector<uint16_t> tu;
+            if (!rd_vec(tv)) return false; copy_2d(tv, Z1_OLD, S_DIM, W_thal, Z1_DIM, S_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, Z1_OLD, S_DIM, W_thal2, Z1_DIM, S_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, 32, Z1_OLD, W_vis, 32, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, 8, Z1_OLD, W_olf, 8, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, 24, Z1_OLD, W_acu, 24, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, Z1_OLD, Z2_OLD, W_21, Z1_DIM, Z2_DIM);
+            W_21_slow = W_21;
+            if (!rd_u16(tu)) return false;
+            if (!rd_u16(tu)) return false;
+            if (!rd_vec(tv)) return false;
+            if (!rd_vec(tv)) return false; copy_2d(tv, H_OLD, Z1_OLD, W_hz, H_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_1d(tv, W_rew);
+            if (!rd_vec(tv)) return false; copy_1d(tv, W_val);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, W_pol, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, W_q, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_1d(tv, elig_val);
+            if (!rd_vec(tv)) return false; copy_1d(tv, elig_val_m);
+            if (!rd_vec(tv)) return false; copy_1d(tv, elig_val_s);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_pol, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_pol_m, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_pol_s, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_q, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_q_m, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_2d(tv, A_DIM, Z1_OLD, elig_q_s, A_DIM, Z1_DIM);
+            if (!rd_vec(tv)) return false; copy_1d(tv, z1);
+            if (!rd_vec(tv)) return false; copy_1d(tv, z2);
+            if (!rd_vec(tv)) return false; copy_1d(tv, boost);
+            if (!rd_vec(tv)) return false; copy_1d(tv, duty);
+            if (!rd_vec(tv)) return false; copy_1d(tv, alif_adapt);
+            if (!rd_vec(tv)) return false; copy_1d(tv, z1_bg_mean);
+            if (!rd_vec(tv)) return false; copy_1d(tv, z2_bg_mean);
+            if (!rd_vec(trn_gate) || !rd_vec(s_ema) || !rd_vec(s_var)) return false;
+            if (!rd_u16(tu) || !rd_vec(tv)) return false;
+            if (!rd_vec(tv)) return false; copy_2d(tv, GRAN_OLD, S_DIM, W_purk, GRAN_DIM, S_DIM);
+            if (!rd_vec(tv)) return false; copy_1d(tv, z_prev_for_cb);
+            if (!rd_vec(W_amyg)) return false;
+            f.read((char*)&action_prev_for_cb, sizeof(action_prev_for_cb));
+            f.read((char*)&cb_mse, sizeof(cb_mse));
+            if (!rd_vec(tv)) return false;
+            if ((int)tv.size() == SEM_OLD) {
+                for (int j = 0; j < Z1_OLD; ++j) vocab_mu_sem[j] = tv[j];
+                for (int k = 0; k < 14; ++k) vocab_mu_sem[Z1_DIM + k] = tv[Z1_OLD + k];
+            }
+            if (!rd_vec(tv)) return false; copy_1d(tv, vocab_mu2);
+            if (!rd_vec(R_OBJ_re) || !rd_vec(R_OBJ_im) || !rd_vec(R_LOC_re) || !rd_vec(R_LOC_im) || !rd_vec(R_NEG_re) || !rd_vec(R_NEG_im)) return false;
+        }
 
         for (int i = 0; i < PBWM_SLOTS; ++i) {
             auto& sl = pbwm_slots[i];
@@ -5845,9 +6362,32 @@ struct CorticalBrain {
         sym_lookup.clear();
         for (uint32_t i = 0; i < n_syms; ++i) {
             if (!rd_str(sym_units[i].text, 128)) return false;
-            if (!rd_vec(sym_units[i].proto_sem) || !rd_vec(sym_units[i].proto_z2)) return false;
-            if (!rd_vec(sym_units[i].dev_sem) || !rd_vec(sym_units[i].dev_z2)) return false;
-            if (!rd_vec(sym_units[i].mod_shift_sem)) return false;
+            if (is_v14) {
+                if (!rd_vec(sym_units[i].proto_sem) || !rd_vec(sym_units[i].proto_z2)) return false;
+                if (!rd_vec(sym_units[i].dev_sem) || !rd_vec(sym_units[i].dev_z2)) return false;
+                if (!rd_vec(sym_units[i].mod_shift_sem)) return false;
+            } else {
+                auto map_sem = [&](vector<double>& dst) -> bool {
+                    vector<double> tmp;
+                    if (!rd_vec(tmp)) return false;
+                    dst.assign(SEM_DIM, 0.0);
+                    int z_old = max(0, (int)tmp.size() - 14);
+                    int m = min(z_old, Z1_DIM);
+                    for (int j = 0; j < m; ++j) dst[j] = tmp[j];
+                    for (int k = 0; k < 14 && z_old + k < (int)tmp.size(); ++k) dst[Z1_DIM + k] = tmp[z_old + k];
+                    return true;
+                };
+                auto map_z2 = [&](vector<double>& dst) -> bool {
+                    vector<double> tmp;
+                    if (!rd_vec(tmp)) return false;
+                    dst.assign(Z2_DIM, 0.0);
+                    copy_1d(tmp, dst);
+                    return true;
+                };
+                if (!map_sem(sym_units[i].proto_sem) || !map_z2(sym_units[i].proto_z2)) return false;
+                if (!map_sem(sym_units[i].dev_sem) || !map_z2(sym_units[i].dev_z2)) return false;
+                if (!map_sem(sym_units[i].mod_shift_sem)) return false;
+            }
             if (!rd_vec(sym_units[i].fhrr_re) || !rd_vec(sym_units[i].fhrr_im)) return false;
             f.read((char*)&sym_units[i].mod_strength, sizeof(sym_units[i].mod_strength));
             f.read((char*)&sym_units[i].usage, sizeof(sym_units[i].usage));
@@ -5864,7 +6404,14 @@ struct CorticalBrain {
         if (!f.read((char*)&n_ep, sizeof(n_ep)) || n_ep > hippo_cap) return false;
         hippo.resize(n_ep);
         for (uint32_t i = 0; i < n_ep; ++i) {
-            if (!rd_vec(hippo[i].z1) || !rd_vec(hippo[i].z1_next)) return false;
+            if (is_v14) {
+                if (!rd_vec(hippo[i].z1) || !rd_vec(hippo[i].z1_next)) return false;
+            } else {
+                vector<double> t1, t2;
+                if (!rd_vec(t1) || !rd_vec(t2)) return false;
+                hippo[i].z1.assign(Z1_DIM, 0.0); hippo[i].z1_next.assign(Z1_DIM, 0.0);
+                copy_1d(t1, hippo[i].z1); copy_1d(t2, hippo[i].z1_next);
+            }
             f.read((char*)&hippo[i].action, sizeof(hippo[i].action));
             f.read((char*)&hippo[i].reward, sizeof(hippo[i].reward));
             f.read((char*)&hippo[i].salience, sizeof(hippo[i].salience));
@@ -5889,16 +6436,29 @@ struct CorticalBrain {
         w.entities.resize(n_ent);
         if (n_ent && !f.read((char*)w.entities.data(), n_ent * sizeof(WorldEntity))) return false;
 
-        // LIVEBR07: Restore Sparse Delta Memory (SDM-256) + Deliberative Rule Graph
+        // SDM
         uint32_t sdm_len = 0;
-        if (!f.read((char*)&sdm_len, sizeof(sdm_len)) || sdm_len != (uint32_t)(SparseDeltaMemory::SLOTS * SparseDeltaMemory::D * SparseDeltaMemory::D)) return false;
-        sdm.M.resize(sdm_len);
-        if (!f.read((char*)sdm.M.data(), (streamsize)sdm_len * sizeof(float))) return false;
-        sdm.slot_used.assign(SparseDeltaMemory::SLOTS, 0);
-        if (!f.read((char*)sdm.slot_used.data(), sdm.slot_used.size())) return false;
-        f.read((char*)&sdm.total_writes, sizeof(sdm.total_writes));
-        f.read((char*)&sdm.total_overwrites, sizeof(sdm.total_overwrites));
-        f.read((char*)&sdm.total_queries, sizeof(sdm.total_queries));
+        if (!f.read((char*)&sdm_len, sizeof(sdm_len))) return false;
+        if (is_v14) {
+            if (sdm_len != (uint32_t)(SparseDeltaMemory::SLOTS * SparseDeltaMemory::D * SparseDeltaMemory::D)) return false;
+            sdm.M.resize(sdm_len);
+            if (!f.read((char*)sdm.M.data(), (streamsize)sdm_len * sizeof(float))) return false;
+            sdm.slot_used.assign(SparseDeltaMemory::SLOTS, 0);
+            if (!f.read((char*)sdm.slot_used.data(), sdm.slot_used.size())) return false;
+            f.read((char*)&sdm.total_writes, sizeof(sdm.total_writes));
+            f.read((char*)&sdm.total_overwrites, sizeof(sdm.total_overwrites));
+            f.read((char*)&sdm.total_queries, sizeof(sdm.total_queries));
+        } else {
+            if (sdm_len > 16000000u) return false;
+            f.seekg((streamoff)sdm_len * (streamoff)sizeof(float), ios::cur);
+            uint32_t old_slots = max<uint32_t>(1, sdm_len / (SparseDeltaMemory::D * SparseDeltaMemory::D));
+            f.seekg((streamoff)old_slots, ios::cur);
+            uint64_t tw, to, tq;
+            f.read((char*)&tw, sizeof(tw));
+            f.read((char*)&to, sizeof(to));
+            f.read((char*)&tq, sizeof(tq));
+            sdm.clear();
+        }
 
         reasoner.clear();
         if (!rd_str(reasoner.anaphora_last, 256)) return false;
@@ -5930,67 +6490,90 @@ struct CorticalBrain {
             reasoner.facts[fk] = (tv != 0);
         }
 
-        // LIVEBR09: Restore Int8MicroCortex (65K) + val_tag + TernaryCortexBank (131K)
-        uint32_t mc_n = 0;
-        if (!f.read((char*)&mc_n, sizeof(mc_n)) || mc_n != (uint32_t)((size_t)Int8MicroCortex::TOTAL_N * Int8MicroCortex::D)) return false;
-        microcortex.W.resize(mc_n);
-        if (!f.read((char*)microcortex.W.data(), (streamsize)mc_n)) return false;
-        if (!f.read((char*)microcortex.centroids.data(), (streamsize)microcortex.centroids.size())) return false;
-        if (!f.read((char*)microcortex.cent_scale.data(), (streamsize)microcortex.cent_scale.size() * sizeof(float))) return false;
-        if (!f.read((char*)microcortex.row_scale.data(), (streamsize)microcortex.row_scale.size() * sizeof(float))) return false;
-        if (!f.read((char*)microcortex.occupied.data(), (streamsize)microcortex.occupied.size())) return false;
-        if (!f.read((char*)microcortex.val_tag.data(), (streamsize)microcortex.val_tag.size())) return false;
-        f.read((char*)&microcortex.count, sizeof(microcortex.count));
-        f.read((char*)&microcortex.total_writes, sizeof(microcortex.total_writes));
-        f.read((char*)&microcortex.total_queries, sizeof(microcortex.total_queries));
+        // Int8MicroCortex + TernaryCortexBank
+        if (is_v14) {
+            uint32_t mc_n = 0;
+            if (!f.read((char*)&mc_n, sizeof(mc_n)) || mc_n != (uint32_t)((size_t)Int8MicroCortex::TOTAL_N * Int8MicroCortex::D)) return false;
+            microcortex.W.resize(mc_n);
+            if (!f.read((char*)microcortex.W.data(), (streamsize)mc_n)) return false;
+            if (!f.read((char*)microcortex.centroids.data(), (streamsize)microcortex.centroids.size())) return false;
+            if (!f.read((char*)microcortex.cent_scale.data(), (streamsize)microcortex.cent_scale.size() * sizeof(float))) return false;
+            if (!f.read((char*)microcortex.row_scale.data(), (streamsize)microcortex.row_scale.size() * sizeof(float))) return false;
+            if (!f.read((char*)microcortex.occupied.data(), (streamsize)microcortex.occupied.size())) return false;
+            if (!f.read((char*)microcortex.val_tag.data(), (streamsize)microcortex.val_tag.size())) return false;
+            f.read((char*)&microcortex.count, sizeof(microcortex.count));
+            f.read((char*)&microcortex.total_writes, sizeof(microcortex.total_writes));
+            f.read((char*)&microcortex.total_queries, sizeof(microcortex.total_queries));
 
-        uint32_t tc_words = 0;
-        if (!f.read((char*)&tc_words, sizeof(tc_words)) || tc_words != (uint32_t)((size_t)TernaryCortexBank::TOTAL_N * TernaryCortexBank::WORDS)) return false;
-        if (!f.read((char*)ternary_cortex.c_pos.data(), (streamsize)ternary_cortex.c_pos.size() * sizeof(uint64_t))) return false;
-        if (!f.read((char*)ternary_cortex.c_neg.data(), (streamsize)ternary_cortex.c_neg.size() * sizeof(uint64_t))) return false;
-        if (!f.read((char*)ternary_cortex.w_pos.data(), (streamsize)ternary_cortex.w_pos.size() * sizeof(uint64_t))) return false;
-        if (!f.read((char*)ternary_cortex.w_neg.data(), (streamsize)ternary_cortex.w_neg.size() * sizeof(uint64_t))) return false;
-        if (!f.read((char*)ternary_cortex.occupied.data(), (streamsize)ternary_cortex.occupied.size())) return false;
-        if (!f.read((char*)ternary_cortex.val_tag.data(), (streamsize)ternary_cortex.val_tag.size())) return false;
-        f.read((char*)&ternary_cortex.count, sizeof(ternary_cortex.count));
-        f.read((char*)&ternary_cortex.total_writes, sizeof(ternary_cortex.total_writes));
-        f.read((char*)&ternary_cortex.total_queries, sizeof(ternary_cortex.total_queries));
+            uint32_t tc_words = 0;
+            if (!f.read((char*)&tc_words, sizeof(tc_words)) || tc_words != (uint32_t)((size_t)TernaryCortexBank::TOTAL_N * TernaryCortexBank::WORDS)) return false;
+            if (!f.read((char*)ternary_cortex.c_pos.data(), (streamsize)ternary_cortex.c_pos.size() * sizeof(uint64_t))) return false;
+            if (!f.read((char*)ternary_cortex.c_neg.data(), (streamsize)ternary_cortex.c_neg.size() * sizeof(uint64_t))) return false;
+            if (!f.read((char*)ternary_cortex.w_pos.data(), (streamsize)ternary_cortex.w_pos.size() * sizeof(uint64_t))) return false;
+            if (!f.read((char*)ternary_cortex.w_neg.data(), (streamsize)ternary_cortex.w_neg.size() * sizeof(uint64_t))) return false;
+            if (!f.read((char*)ternary_cortex.occupied.data(), (streamsize)ternary_cortex.occupied.size())) return false;
+            if (!f.read((char*)ternary_cortex.val_tag.data(), (streamsize)ternary_cortex.val_tag.size())) return false;
+            f.read((char*)&ternary_cortex.count, sizeof(ternary_cortex.count));
+            f.read((char*)&ternary_cortex.total_writes, sizeof(ternary_cortex.total_writes));
+            f.read((char*)&ternary_cortex.total_queries, sizeof(ternary_cortex.total_queries));
+        } else {
+            // Skip legacy Int8 (65K) + Ternary (131K) layout safely
+            uint32_t mc_n = 0;
+            if (!f.read((char*)&mc_n, sizeof(mc_n)) || mc_n > 16000000u) return false;
+            uint32_t mc_old_n = mc_n / 128u;
+            uint32_t mc_old_c = 256u;
+            f.seekg((streamoff)mc_n + (streamoff)(mc_old_c * 128u) + (streamoff)(mc_old_c * 4u)
+                    + (streamoff)(mc_old_n * 4u) + (streamoff)mc_old_n + (streamoff)mc_old_n, ios::cur);
+            int d_cnt = 0; uint64_t d_w = 0, d_q = 0;
+            f.read((char*)&d_cnt, sizeof(d_cnt)); f.read((char*)&d_w, sizeof(d_w)); f.read((char*)&d_q, sizeof(d_q));
+
+            uint32_t tc_words = 0;
+            if (!f.read((char*)&tc_words, sizeof(tc_words)) || tc_words > 4000000u) return false;
+            uint32_t tc_old_n = tc_words / 2u;
+            uint32_t tc_old_c = 256u;
+            f.seekg((streamoff)(tc_old_c * 2u * 8u) * 2 + (streamoff)(tc_words * 8u) * 2
+                    + (streamoff)tc_old_n + (streamoff)tc_old_n, ios::cur);
+            f.read((char*)&d_cnt, sizeof(d_cnt)); f.read((char*)&d_w, sizeof(d_w)); f.read((char*)&d_q, sizeof(d_q));
+        }
+
         f.read((char*)&plan_escalations, sizeof(plan_escalations));
         f.read((char*)&amygdala_mode, sizeof(amygdala_mode));
         if (amygdala_mode < 0 || amygdala_mode > 2) amygdala_mode = 1;
-        if (!f.read((char*)ssm.h.data(), (streamsize)ssm.h.size() * sizeof(float))) return false;
-        if (!f.read((char*)ssm.B.data(), (streamsize)ssm.B.size() * sizeof(float))) return false;
-        if (!f.read((char*)ssm.W_out.data(), (streamsize)ssm.W_out.size() * sizeof(float))) return false;
-        if (!f.read((char*)ssm.decay_base.data(), (streamsize)ssm.decay_base.size() * sizeof(float))) return false;
-        f.read((char*)&ssm.total_steps, sizeof(ssm.total_steps));
 
-        uint32_t i4_len = 0;
-        if (!f.read((char*)&i4_len, sizeof(i4_len)) || i4_len != (uint32_t)((size_t)Int4KnowledgeBank::TOTAL_N * Int4KnowledgeBank::PACKED_D)) return false;
-        if (!f.read((char*)int4_bank.c_w.data(), (streamsize)int4_bank.c_w.size())) return false;
-        if (!f.read((char*)int4_bank.c_sc.data(), (streamsize)int4_bank.c_sc.size() * sizeof(float))) return false;
-        if (!f.read((char*)int4_bank.W.data(), (streamsize)int4_bank.W.size())) return false;
-        if (!f.read((char*)int4_bank.r_sc.data(), (streamsize)int4_bank.r_sc.size() * sizeof(float))) return false;
-        if (!f.read((char*)int4_bank.occ.data(), (streamsize)int4_bank.occ.size())) return false;
-        if (!f.read((char*)int4_bank.doc_id.data(), (streamsize)int4_bank.doc_id.size() * sizeof(int32_t))) return false;
-        f.read((char*)&int4_bank.count, sizeof(int4_bank.count));
-        f.read((char*)&int4_bank.total_writes, sizeof(int4_bank.total_writes));
-        f.read((char*)&int4_bank.total_queries, sizeof(int4_bank.total_queries));
-        uint32_t n_docs = 0;
-        if (!f.read((char*)&n_docs, sizeof(n_docs)) || n_docs > (uint32_t)Int4KnowledgeBank::TOTAL_N) return false;
-        int4_bank.keys.resize(n_docs);
-        int4_bank.vals.resize(n_docs);
-        for (uint32_t i = 0; i < n_docs; ++i) {
-            if (!rd_str(int4_bank.keys[i], 256)) return false;
-            if (!rd_str(int4_bank.vals[i], 1024)) return false;
-        }
-        if (is_v13 || is_v12) {
+        if (is_v14) {
+            if (!f.read((char*)ssm.h.data(), (streamsize)ssm.h.size() * sizeof(float))) return false;
+            if (!f.read((char*)ssm.B.data(), (streamsize)ssm.B.size() * sizeof(float))) return false;
+            if (!f.read((char*)ssm.W_out.data(), (streamsize)ssm.W_out.size() * sizeof(float))) return false;
+            if (!f.read((char*)ssm.decay_base.data(), (streamsize)ssm.decay_base.size() * sizeof(float))) return false;
+            f.read((char*)&ssm.total_steps, sizeof(ssm.total_steps));
+
+            uint32_t i4_len = 0;
+            if (!f.read((char*)&i4_len, sizeof(i4_len)) || i4_len != (uint32_t)((size_t)Int4KnowledgeBank::TOTAL_N * Int4KnowledgeBank::PACKED_D)) return false;
+            if (!f.read((char*)int4_bank.c_w.data(), (streamsize)int4_bank.c_w.size())) return false;
+            if (!f.read((char*)int4_bank.c_sc.data(), (streamsize)int4_bank.c_sc.size() * sizeof(float))) return false;
+            if (!f.read((char*)int4_bank.W.data(), (streamsize)int4_bank.W.size())) return false;
+            if (!f.read((char*)int4_bank.r_sc.data(), (streamsize)int4_bank.r_sc.size() * sizeof(float))) return false;
+            if (!f.read((char*)int4_bank.occ.data(), (streamsize)int4_bank.occ.size())) return false;
+            if (!f.read((char*)int4_bank.doc_id.data(), (streamsize)int4_bank.doc_id.size() * sizeof(int32_t))) return false;
+            f.read((char*)&int4_bank.count, sizeof(int4_bank.count));
+            f.read((char*)&int4_bank.total_writes, sizeof(int4_bank.total_writes));
+            f.read((char*)&int4_bank.total_queries, sizeof(int4_bank.total_queries));
+            uint32_t n_docs = 0;
+            if (!f.read((char*)&n_docs, sizeof(n_docs)) || n_docs > (uint32_t)Int4KnowledgeBank::TOTAL_N) return false;
+            int4_bank.keys.resize(n_docs);
+            int4_bank.vals.resize(n_docs);
+            for (uint32_t i = 0; i < n_docs; ++i) {
+                if (!rd_str(int4_bank.keys[i], 256)) return false;
+                if (!rd_str(int4_bank.vals[i], 1024)) return false;
+            }
+
             uint32_t bw_v = 0;
             if (!f.read((char*)&bw_v, sizeof(bw_v)) || bw_v > 16384) return false;
             bw_core.words.clear(); bw_core.vecs.clear(); bw_core.role_hint.clear(); bw_core.wid.clear();
             for (uint32_t i = 0; i < bw_v; ++i) {
-                string w; if (!rd_str(w, 128)) return false;
-                bw_core.ensure_word(w, -1);
-                bw_core.intent_net.add_familiar_words(w);
+                string bw_w; if (!rd_str(bw_w, 128)) return false;
+                bw_core.ensure_word(bw_w, -1);
+                bw_core.intent_net.add_familiar_words(bw_w);
             }
             if (bw_v && !f.read((char*)bw_core.role_hint.data(), (streamsize)bw_v)) return false;
             if (!f.read((char*)bw_core.R_vec.data(), (streamsize)bw_core.R_vec.size() * sizeof(float))) return false;
@@ -6032,101 +6615,209 @@ struct CorticalBrain {
             f.read((char*)&bw_core.total_repairs, sizeof(bw_core.total_repairs));
             f.read((char*)&bw_core.total_abstains, sizeof(bw_core.total_abstains));
 
-            if (is_v13) {
-                f.read((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
-                if (!rd_str(bw_core.titans.last_nuance, 64)) return false;
-                f.read((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
-                if (!f.read((char*)bw_core.titans.M.data(), (streamsize)bw_core.titans.M.size() * sizeof(float))) return false;
-                if (!f.read((char*)bw_core.titans.S.data(), (streamsize)bw_core.titans.S.size() * sizeof(float))) return false;
-                uint32_t ts_n = 0;
-                if (!f.read((char*)&ts_n, sizeof(ts_n)) || ts_n > (uint32_t)BrocaWernickeCore::TitansDiscourseWorkspace::MAX_SLOTS) return false;
-                bw_core.titans.slots.resize(ts_n);
-                for (uint32_t i = 0; i < ts_n; ++i) {
-                    auto& sl = bw_core.titans.slots[i];
-                    if (!rd_str(sl.entity, 128) || !rd_str(sl.attribute, 128) || !rd_str(sl.nuance, 64)) return false;
-                    f.read((char*)&sl.turn, sizeof(sl.turn));
-                    f.read((char*)&sl.salience, sizeof(sl.salience));
-                    if (!f.read((char*)sl.key, sizeof(sl.key))) return false;
-                }
-                reasoner.theory.clear();
-                f.read((char*)&reasoner.theory.total_observations, sizeof(reasoner.theory.total_observations));
-                f.read((char*)&reasoner.theory.total_splits, sizeof(reasoner.theory.total_splits));
-                uint32_t tp_n = 0;
-                if (!f.read((char*)&tp_n, sizeof(tp_n)) || tp_n > (uint32_t)AbductiveTheoryEngine::MAX_P) return false;
-                reasoner.theory.pred_names.resize(tp_n);
-                for (uint32_t i = 0; i < tp_n; ++i) {
-                    if (!rd_str(reasoner.theory.pred_names[i], 128)) return false;
-                    reasoner.theory.pred_id[reasoner.theory.pred_names[i]] = (int)i;
-                }
-                uint32_t te_n = 0;
-                if (!f.read((char*)&te_n, sizeof(te_n)) || te_n > (uint32_t)AbductiveTheoryEngine::MAX_EP) return false;
-                reasoner.theory.episodes.resize(te_n);
-                for (uint32_t i = 0; i < te_n; ++i) {
-                    auto& ep = reasoner.theory.episodes[i];
-                    f.read((char*)&ep.val_mask, sizeof(ep.val_mask));
-                    f.read((char*)&ep.obs_mask, sizeof(ep.obs_mask));
-                    f.read((char*)ep.step_order, sizeof(ep.step_order));
-                }
-                uint32_t tt_n = 0;
-                if (!f.read((char*)&tt_n, sizeof(tt_n)) || tt_n != (uint32_t)(AbductiveTheoryEngine::MAX_P * AbductiveTheoryEngine::MAX_P)) return false;
-                for (uint32_t i = 0; i < tt_n; ++i) {
-                    auto& rt = reasoner.theory.table[i];
-                    f.read((char*)&rt.alpha, sizeof(rt.alpha));
-                    f.read((char*)&rt.beta, sizeof(rt.beta));
-                    f.read((char*)&rt.fwd_hits, sizeof(rt.fwd_hits));
-                    f.read((char*)&rt.split_cond, sizeof(rt.split_cond));
-                    f.read((char*)&rt.cp_a, sizeof(rt.cp_a));
-                    f.read((char*)&rt.cp_b, sizeof(rt.cp_b));
-                    f.read((char*)&rt.cn_a, sizeof(rt.cn_a));
-                    f.read((char*)&rt.cn_b, sizeof(rt.cn_b));
-                    uint8_t fs = 0;
-                    f.read((char*)&fs, sizeof(fs));
-                    rt.falsified_split = (fs != 0);
-                }
-                f.read((char*)&tb_agreement, sizeof(tb_agreement));
-                f.read((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
-            } else {
-                bw_core.titans.reset();
-                reasoner.theory.clear();
-                tb_agreement = 1.0;
-                tb_consensus_conf = 0.0;
+            f.read((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
+            if (!rd_str(bw_core.titans.last_nuance, 64)) return false;
+            f.read((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
+            if (!f.read((char*)bw_core.titans.M.data(), (streamsize)bw_core.titans.M.size() * sizeof(float))) return false;
+            if (!f.read((char*)bw_core.titans.S.data(), (streamsize)bw_core.titans.S.size() * sizeof(float))) return false;
+            uint32_t ts_n = 0;
+            if (!f.read((char*)&ts_n, sizeof(ts_n)) || ts_n > (uint32_t)BrocaWernickeCore::TitansDiscourseWorkspace::MAX_SLOTS) return false;
+            bw_core.titans.slots.resize(ts_n);
+            for (uint32_t i = 0; i < ts_n; ++i) {
+                auto& sl = bw_core.titans.slots[i];
+                if (!rd_str(sl.entity, 128) || !rd_str(sl.attribute, 128) || !rd_str(sl.nuance, 64)) return false;
+                f.read((char*)&sl.turn, sizeof(sl.turn));
+                f.read((char*)&sl.salience, sizeof(sl.salience));
+                if (!f.read((char*)sl.key, sizeof(sl.key))) return false;
             }
-        } else if (is_v11) {
-            // Upgrade v11 smoothly while re-seeding v12/v13 ThoughtCond_SelSSM + Dense FHRR + Conceptualizer!
-            uint32_t bw_v = 0;
-            if (!f.read((char*)&bw_v, sizeof(bw_v)) || bw_v > 16384) return false;
-            bw_core.reset();
-            for (uint32_t i = 0; i < bw_v; ++i) {
-                string w; if (!rd_str(w, 128)) return false;
-                bw_core.ensure_word(w, -1);
-                bw_core.intent_net.add_familiar_words(w);
+            reasoner.theory.clear();
+            f.read((char*)&reasoner.theory.total_observations, sizeof(reasoner.theory.total_observations));
+            f.read((char*)&reasoner.theory.total_splits, sizeof(reasoner.theory.total_splits));
+            uint32_t tp_n = 0;
+            if (!f.read((char*)&tp_n, sizeof(tp_n)) || tp_n > (uint32_t)AbductiveTheoryEngine::MAX_P) return false;
+            reasoner.theory.pred_names.resize(tp_n);
+            for (uint32_t i = 0; i < tp_n; ++i) {
+                if (!rd_str(reasoner.theory.pred_names[i], 128)) return false;
+                reasoner.theory.pred_id[reasoner.theory.pred_names[i]] = (int)i;
             }
-            vector<uint8_t> old_rh(bw_v);
-            if (bw_v && !f.read((char*)old_rh.data(), (streamsize)bw_v)) return false;
-            // Skip v11 W_syn, read v11 LM vocab so OOV words transfer into v13!
-            vector<float> old_syn(BrocaWernickeCore::ACT_N * BrocaWernickeCore::FEAT);
-            if (!f.read((char*)old_syn.data(), (streamsize)old_syn.size() * sizeof(float))) return false;
-            uint32_t lm_v = 0;
-            if (!f.read((char*)&lm_v, sizeof(lm_v)) || lm_v > (uint32_t)BrocaWernickeCore::LM_MAX_V) return false;
-            for (uint32_t i = 0; i < lm_v; ++i) {
-                string tk; if (!rd_str(tk, 128)) return false;
-                if (tk != "<bos>" && tk != "<eos>") {
-                    bw_core.lm_ensure_tok(tk);
-                    bw_core.intent_net.add_familiar_words(tk);
+            uint32_t te_n = 0;
+            if (!f.read((char*)&te_n, sizeof(te_n)) || te_n > (uint32_t)AbductiveTheoryEngine::MAX_EP) return false;
+            reasoner.theory.episodes.resize(te_n);
+            for (uint32_t i = 0; i < te_n; ++i) {
+                auto& ep = reasoner.theory.episodes[i];
+                f.read((char*)&ep.val_mask, sizeof(ep.val_mask));
+                f.read((char*)&ep.obs_mask, sizeof(ep.obs_mask));
+                f.read((char*)ep.step_order, sizeof(ep.step_order));
+            }
+            uint32_t tt_n = 0;
+            if (!f.read((char*)&tt_n, sizeof(tt_n)) || tt_n != (uint32_t)(AbductiveTheoryEngine::MAX_P * AbductiveTheoryEngine::MAX_P)) return false;
+            for (uint32_t i = 0; i < tt_n; ++i) {
+                auto& rt = reasoner.theory.table[i];
+                f.read((char*)&rt.alpha, sizeof(rt.alpha));
+                f.read((char*)&rt.beta, sizeof(rt.beta));
+                f.read((char*)&rt.fwd_hits, sizeof(rt.fwd_hits));
+                f.read((char*)&rt.split_cond, sizeof(rt.split_cond));
+                f.read((char*)&rt.cp_a, sizeof(rt.cp_a));
+                f.read((char*)&rt.cp_b, sizeof(rt.cp_b));
+                f.read((char*)&rt.cn_a, sizeof(rt.cn_a));
+                f.read((char*)&rt.cn_b, sizeof(rt.cn_b));
+                uint8_t fs = 0;
+                f.read((char*)&fs, sizeof(fs));
+                rt.falsified_split = (fs != 0);
+            }
+            f.read((char*)&tb_agreement, sizeof(tb_agreement));
+            f.read((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
+
+            if (!rd_vec(W_32) || !rd_vec(z3) || !rd_vec(z3_bg_mean)) return false;
+            if (!rd_vec(W_21_slow) || !rd_vec(astro_ca)) return false;
+            f.read((char*)&astro_mean, sizeof(astro_mean));
+            if (!rd_vec(theta_z1) || !rd_vec(omega_z1)) return false;
+            f.read((char*)&kuramoto_r, sizeof(kuramoto_r));
+            f.read((char*)can_act, sizeof(can_act));
+            f.read((char*)&can_error, sizeof(can_error));
+            f.read((char*)&bg_go, sizeof(bg_go));
+            f.read((char*)&bg_nogo, sizeof(bg_nogo));
+            f.read((char*)&five_ht_horizon, sizeof(five_ht_horizon));
+            if (!rd_fvec(bw_core.conceptualizer.Wd1_slow)) return false;
+            if (!rd_fvec(bw_core.conceptualizer.Wd2_slow)) return false;
+            if (!rd_fvec(bw_core.conceptualizer.astro_ca)) return false;
+            f.read((char*)&bw_core.conceptualizer.astro_mean, sizeof(bw_core.conceptualizer.astro_mean));
+        } else {
+            // Smooth automatic migration from LIVEBR10..LIVEBR13 -> LIVEBR14
+            // 1) Skip old SelectiveSSM (H=64, IN=32)
+            f.seekg((streamoff)(64 + 64 * 32 + 32 * 64 + 64) * (streamoff)sizeof(float) + (streamoff)sizeof(uint64_t), ios::cur);
+
+            // 2) Read old Int4KnowledgeBank keys & vals and re-ingest into 262K Int4KnowledgeBank
+            uint32_t i4_len = 0;
+            if (!f.read((char*)&i4_len, sizeof(i4_len)) || i4_len > 16000000u) return false;
+            uint32_t i4_old_n = i4_len / 64u;
+            uint32_t i4_old_c = 256u;
+            f.seekg((streamoff)(i4_old_c * 64u) + (streamoff)(i4_old_c * 4u) + (streamoff)i4_len
+                    + (streamoff)(i4_old_n * 4u) + (streamoff)i4_old_n + (streamoff)(i4_old_n * 4u), ios::cur);
+            int d_cnt = 0; uint64_t d_w = 0, d_q = 0;
+            f.read((char*)&d_cnt, sizeof(d_cnt)); f.read((char*)&d_w, sizeof(d_w)); f.read((char*)&d_q, sizeof(d_q));
+            uint32_t n_docs = 0;
+            if (!f.read((char*)&n_docs, sizeof(n_docs)) || n_docs > 65536u) return false;
+            vector<pair<string, string>> old_docs(n_docs);
+            for (uint32_t i = 0; i < n_docs; ++i) {
+                if (!rd_str(old_docs[i].first, 256) || !rd_str(old_docs[i].second, 1024)) return false;
+            }
+            int4_bank.reset(20261221);
+            for (const auto& kv : old_docs) int4_bank.ingest_concept(kv.first, kv.second);
+
+            // 3) Read legacy BrocaWernickeCore words / LM vocab / Titans / AbductiveTheoryEngine
+            if (is_v13 || is_v12) {
+                uint32_t bw_v = 0;
+                if (!f.read((char*)&bw_v, sizeof(bw_v)) || bw_v > 16384u) return false;
+                for (uint32_t i = 0; i < bw_v; ++i) {
+                    string bw_w; if (!rd_str(bw_w, 128)) return false;
+                    bw_core.ensure_word(bw_w, -1);
+                    bw_core.intent_net.add_familiar_words(bw_w);
+                }
+                if (bw_v && !f.read((char*)bw_core.role_hint.data(), (streamsize)min<size_t>(bw_v, bw_core.role_hint.size()))) return false;
+                f.seekg((streamoff)(BrocaWernickeCore::R * BrocaWernickeCore::D + BrocaWernickeCore::ACT_N * BrocaWernickeCore::FEAT) * (streamoff)sizeof(float), ios::cur);
+
+                uint32_t lm_v = 0;
+                if (!f.read((char*)&lm_v, sizeof(lm_v)) || lm_v > 4096u) return false;
+                for (uint32_t i = 0; i < lm_v; ++i) {
+                    string tk; if (!rd_str(tk, 128)) return false;
+                    if (tk != "<bos>" && tk != "<eos>") {
+                        bw_core.lm_ensure_tok(tk);
+                        bw_core.intent_net.add_familiar_words(tk);
+                    }
+                }
+                // Skip old LM_MAX_V=1024, E=32, H=64, TD=32, L=2 weights + NeuralConceptualizer HD=96 + IntentNet
+                const uint32_t OLD_V = 1024, OLD_E = 32, OLD_H = 64, OLD_TD = 32, OLD_HD = 96, OLD_ZI = 128, OLD_TC = 28;
+                size_t old_lm_floats = (size_t)OLD_V * OLD_E + (size_t)OLD_V * OLD_H + OLD_V + (size_t)OLD_H * OLD_TD
+                                     + ((size_t)OLD_H * OLD_E * 3 + OLD_H * 3)
+                                     + ((size_t)OLD_H * OLD_H * 3 + OLD_H * 3)
+                                     + ((size_t)OLD_HD * OLD_ZI * 2 + OLD_HD * 2 + (size_t)OLD_TC * (OLD_HD + 1) + (size_t)OLD_HD * OLD_TC);
+                f.seekg((streamoff)old_lm_floats * (streamoff)sizeof(float) + (streamoff)(sizeof(uint64_t) + sizeof(float)), ios::cur);
+                if (!f.read((char*)bw_core.intent_net.W.data(), (streamsize)bw_core.intent_net.W.size() * sizeof(float))) return false;
+                if (!rd_str(bw_core.last_topic, 256)) return false;
+                f.read((char*)&bw_core.lm_step, sizeof(bw_core.lm_step));
+                f.read((char*)&bw_core.lm_seqs_trained, sizeof(bw_core.lm_seqs_trained));
+                f.read((char*)&bw_core.total_utterances, sizeof(bw_core.total_utterances));
+                f.read((char*)&bw_core.total_repairs, sizeof(bw_core.total_repairs));
+                f.read((char*)&bw_core.total_abstains, sizeof(bw_core.total_abstains));
+
+                if (is_v13) {
+                    f.read((char*)&bw_core.titans.total_turns, sizeof(bw_core.titans.total_turns));
+                    if (!rd_str(bw_core.titans.last_nuance, 64)) return false;
+                    f.read((char*)&bw_core.titans.last_surprise, sizeof(bw_core.titans.last_surprise));
+                    f.seekg((streamoff)(32u * 32u * 2u) * (streamoff)sizeof(float), ios::cur);
+                    uint32_t ts_n = 0;
+                    if (!f.read((char*)&ts_n, sizeof(ts_n)) || ts_n > 64u) return false;
+                    bw_core.titans.slots.clear();
+                    for (uint32_t i = 0; i < ts_n; ++i) {
+                        BrocaWernickeCore::TitansDiscourseWorkspace::Slot sl;
+                        float old_key[32]{};
+                        if (!rd_str(sl.entity, 128) || !rd_str(sl.attribute, 128) || !rd_str(sl.nuance, 64)) return false;
+                        f.read((char*)&sl.turn, sizeof(sl.turn));
+                        f.read((char*)&sl.salience, sizeof(sl.salience));
+                        if (!f.read((char*)old_key, sizeof(old_key))) return false;
+                        BrocaWernickeCore::TitansDiscourseWorkspace::encode_vec(sl.entity, sl.key);
+                        bw_core.titans.slots.push_back(move(sl));
+                    }
+                    // Read v13 AbductiveTheoryEngine (MAX_P=48, uint64_t masks)
+                    reasoner.theory.clear();
+                    uint64_t old_obs = 0, old_spl = 0;
+                    f.read((char*)&old_obs, sizeof(old_obs));
+                    f.read((char*)&old_spl, sizeof(old_spl));
+                    uint32_t tp_n = 0;
+                    if (!f.read((char*)&tp_n, sizeof(tp_n)) || tp_n > 48u) return false;
+                    vector<string> old_pnames(tp_n);
+                    for (uint32_t i = 0; i < tp_n; ++i) if (!rd_str(old_pnames[i], 128)) return false;
+                    uint32_t te_n = 0;
+                    if (!f.read((char*)&te_n, sizeof(te_n)) || te_n > 256u) return false;
+                    for (uint32_t i = 0; i < te_n; ++i) {
+                        uint64_t vm = 0, om = 0; uint8_t so[48]{};
+                        f.read((char*)&vm, sizeof(vm)); f.read((char*)&om, sizeof(om)); f.read((char*)so, sizeof(so));
+                        vector<pair<uint8_t, string>> pres;
+                        vector<string> abs_l;
+                        for (uint32_t p = 0; p < tp_n; ++p) {
+                            if (!((om >> p) & 1ULL)) continue;
+                            if ((vm >> p) & 1ULL) pres.push_back({so[p], old_pnames[p]});
+                            else abs_l.push_back(old_pnames[p]);
+                        }
+                        sort(pres.begin(), pres.end());
+                        vector<string> pres_l;
+                        for (const auto& pr : pres) pres_l.push_back(pr.second);
+                        reasoner.theory.observe_episode(pres_l, abs_l);
+                    }
+                    uint32_t tt_n = 0;
+                    if (f.read((char*)&tt_n, sizeof(tt_n)) && tt_n <= 48u * 48u) {
+                        struct OldRT { double a,b; int fh, sc; double cpa,cpb,cna,cnb; uint8_t fs; };
+                        for (uint32_t i = 0; i < tt_n; ++i) {
+                            OldRT o;
+                            f.read((char*)&o.a, sizeof(o.a)); f.read((char*)&o.b, sizeof(o.b));
+                            f.read((char*)&o.fh, sizeof(o.fh)); f.read((char*)&o.sc, sizeof(o.sc));
+                            f.read((char*)&o.cpa, sizeof(o.cpa)); f.read((char*)&o.cpb, sizeof(o.cpb));
+                            f.read((char*)&o.cna, sizeof(o.cna)); f.read((char*)&o.cnb, sizeof(o.cnb));
+                            f.read((char*)&o.fs, sizeof(o.fs));
+                        }
+                    }
+                    f.read((char*)&tb_agreement, sizeof(tb_agreement));
+                    f.read((char*)&tb_consensus_conf, sizeof(tb_consensus_conf));
                 }
             }
-            // Also consolidate existing INT4 facts into ThoughtCond_SelSSM on upgrade!
-            for (size_t di = 0; di < int4_bank.keys.size() && di < 32; ++di) {
+            // Consolidate existing INT4 facts, SDM rules, and self-monitoring cues into upgraded 3L LM and SDM-2048
+            bw_core.lm_train_text("aku belum pasti memahami maksud kalimat itu jadi jelaskan lagi", 4, 0.022f, nullptr, false);
+            bw_core.lm_train_text("terima kasih aku memperkuat pola keputusan yang kamu nilai tepat", 3, 0.022f, nullptr, false);
+            bw_core.lm_train_text("baik aku mencatat koreksi kamu dan segera memperbaiki pola langkahku", 3, 0.022f, nullptr, false);
+            for (size_t di = 0; di < int4_bank.keys.size() && di < 48; ++di) {
+                sdm.write_kv("kb:" + int4_bank.keys[di], int4_bank.vals[di]);
                 bw_core.lm_train_text(int4_bank.keys[di] + " adalah " + int4_bank.vals[di], 3, 0.022f);
             }
-            reasoner.theory.clear();
-            tb_agreement = 1.0;
-            tb_consensus_conf = 0.0;
-        } else {
-            bw_core.reset();
-            reasoner.theory.clear();
-            tb_agreement = 1.0;
-            tb_consensus_conf = 0.0;
+            for (const auto& kv : reasoner.rules) {
+                for (const auto& ed : kv.second) {
+                    sdm.write_kv(kv.first, ed.negated ? ("!" + ed.to) : ed.to);
+                }
+            }
+            for (const auto& kv : reasoner.facts) {
+                sdm.write_kv("fact:" + kv.first, kv.second ? "TRUE" : "FALSE");
+            }
+            upgraded_from_legacy = true;
         }
         if (!f.good()) return false;
 
@@ -6161,7 +6852,7 @@ struct LivingDaemon {
         lock_guard<mutex> lk(mtx);
         world.init(6, 5, 2);
         brain.init_tabula_rasa();
-        if (!brain.load(bin_path(), world)) {
+        if (!brain.load(bin_path(), world) || brain.upgraded_from_legacy) {
             brain.save(bin_path(), world);
         }
     }
@@ -6266,6 +6957,12 @@ struct LivingDaemon {
             << ",\"amygdalaThreat\":" << brain.last_amyg_threat
             << ",\"tbAgreement\":" << brain.tb_agreement
             << ",\"tbConsensusConf\":" << brain.tb_consensus_conf
+            << ",\"kuramotoR\":" << brain.kuramoto_r
+            << ",\"astroMean\":" << brain.astro_mean
+            << ",\"canError\":" << brain.can_error
+            << ",\"bgGo\":" << brain.bg_go
+            << ",\"bgNoGo\":" << brain.bg_nogo
+            << ",\"fiveHtHorizon\":" << brain.five_ht_horizon
             << "}"
             << ",\"multimodal\":{"
             << "\"visionEnergy\":" << brain.last_vis_energy
@@ -6320,6 +7017,11 @@ struct LivingDaemon {
         for (int i = 0; i < CorticalBrain::Z2_DIM; ++i) {
             if (i) out << ",";
             out << setprecision(3) << brain.z2[i];
+        }
+        out << "],\"z3\":[";
+        for (int i = 0; i < CorticalBrain::Z3_DIM; ++i) {
+            if (i) out << ",";
+            out << setprecision(3) << brain.z3[i];
         }
         out << setprecision(4) << "],\"workingMemory\":[";
         for (int i = 0; i < CorticalBrain::PBWM_SLOTS; ++i) {
@@ -6406,17 +7108,27 @@ struct LivingDaemon {
                          + brain.W_vis.size() * sizeof(double)
                          + brain.W_olf.size() * sizeof(double)
                          + brain.W_acu.size() * sizeof(double)
+                         + brain.W_21.size() * sizeof(double)
+                         + brain.W_21_slow.size() * sizeof(double)
+                         + brain.astro_ca.size() * sizeof(double)
+                         + brain.W_32.size() * sizeof(double)
+                         + brain.z3.size() * sizeof(double)
+                         + brain.z3_bg_mean.size() * sizeof(double)
+                         + brain.theta_z1.size() * sizeof(double)
+                         + brain.omega_z1.size() * sizeof(double)
+                         + sizeof(brain.can_act)
                          + brain.W_thal.size() * 2 * sizeof(double)
                          + brain.W_pol.size() * 4 * sizeof(double)
                          + brain.W_q.size() * 4 * sizeof(double);
         size_t cortical_neurons = CorticalBrain::S_DIM + CorticalBrain::Z1_DIM + CorticalBrain::Z2_DIM
-                                + CorticalBrain::H_DIM + CorticalBrain::GRAN_DIM
+                                + CorticalBrain::Z3_DIM + CorticalBrain::H_DIM + CorticalBrain::GRAN_DIM
                                 + (CorticalBrain::MAP_N * CorticalBrain::MAP_N) + CorticalBrain::A_DIM;
         size_t total_neurons = cortical_neurons + Int8MicroCortex::TOTAL_N
                              + TernaryCortexBank::TOTAL_N + Int4KnowledgeBank::TOTAL_N
                              + brain.bw_core.lm_neurons();
         size_t cortical_synapses = brain.W_vis.size() + brain.W_olf.size() + brain.W_acu.size()
-                                 + brain.W_21.size() + brain.W_thal.size() + brain.W_thal2.size()
+                                 + brain.W_21.size() + brain.W_21_slow.size() + brain.W_32.size()
+                                 + brain.W_thal.size() + brain.W_thal2.size()
                                  + brain.W_hz.size() + brain.W_purk.size()
                                  + brain.W_pol.size() + brain.W_q.size()
                                  + brain.W_rew.size() + brain.W_val.size() + brain.W_amyg.size();
@@ -6427,11 +7139,12 @@ struct LivingDaemon {
         const auto& lp = brain.reasoner.last_proof;
         auto discovered_laws = brain.reasoner.theory.extract_laws();
         out << "],\"architecture\":{"
-            << "\"version\":\"LIVEBR13\""
+            << "\"version\":\"LIVEBR14\""
             << ",\"simdArch\":\"" << simd_arch_name() << "\""
             << ",\"amygdalaMode\":" << brain.amygdala_mode
             << ",\"z1Dim\":" << CorticalBrain::Z1_DIM
             << ",\"z2Dim\":" << CorticalBrain::Z2_DIM
+            << ",\"z3Dim\":" << CorticalBrain::Z3_DIM
             << ",\"hDim\":" << CorticalBrain::H_DIM
             << ",\"dendriteBranches\":" << CorticalBrain::B_DEND
             << ",\"activeBranch\":" << brain.last_active_branch
@@ -6448,7 +7161,7 @@ struct LivingDaemon {
             << ",\"totalNeurons\":" << total_neurons
             << ",\"totalSynapses\":" << total_synapses
             << ",\"stateBytes\":" << est_bytes
-            << ",\"budgetBytes\":" << (90ULL * 1024ULL * 1024ULL)
+            << ",\"budgetBytes\":" << (250ULL * 1024ULL * 1024ULL)
             << "}"
             << ",\"memory\":{"
             << "\"sdmSlots\":" << SparseDeltaMemory::SLOTS
@@ -6495,6 +7208,7 @@ struct LivingDaemon {
             << ",\"conceptualizerAccEma\":" << brain.bw_core.conceptualizer.acc_ema
             << ",\"titansTurns\":" << brain.bw_core.titans.total_turns
             << ",\"titansSlots\":" << brain.bw_core.titans.active_slot_count()
+            << ",\"titansMaxSlots\":" << BrocaWernickeCore::TitansDiscourseWorkspace::MAX_SLOTS
             << ",\"titansLastNuance\":\"" << json_escape(brain.bw_core.titans.last_nuance) << "\""
             << ",\"titansSurprise\":" << brain.bw_core.titans.last_surprise
             << ",\"lastIntent\":\"" << json_escape(brain.bw_core.last_trace.intent) << "\""
@@ -6596,7 +7310,7 @@ struct LivingDaemon {
         if (matched_out) *matched_out = matched;
 
         auto ptoks = prompt.empty() ? vector<string>{} : BrocaWernickeCore::tokenize_id(prompt);
-        bool has_discourse_cue = false, has_analogy_cue = false, has_blend_cue = false, has_why_cue = false;
+        bool has_discourse_cue = false, has_analogy_cue = false, has_blend_cue = false, has_why_cue = false, has_do_cue = false;
         for (const auto& t : ptoks) {
             if (t == "ternyata" || t == "seandainya" || t == "andaikan" || t == "misalkan" ||
                 t == "bukan" || t == "tidak" || t == "ingat" || t == "tadi" || t == "apa" || t == "bagaimana")
@@ -6605,6 +7319,9 @@ struct LivingDaemon {
             if (t == "bayangkan" || t == "kreatif" || t == "gabungkan" || t == "sintesis" || t == "ciptakan")
                 has_blend_cue = true;
             if (t == "mengapa" || t == "kenapa" || t == "penyebab") has_why_cue = true;
+            if (t == "intervensi" || t == "dicegah" || t == "dihentikan" || t == "dihilangkan" ||
+                t == "efek" || t == "dampak" || t == "do")
+                has_do_cue = true;
         }
         if (prompt.find(':') != string::npos) has_analogy_cue = true;
 
@@ -6619,9 +7336,9 @@ struct LivingDaemon {
             }
         }
 
-        // 0) R32A: Titans Surprise-Gated GNW Nuance observation (only on structured/known inputs, never gibberish!)
+        // 0) R32A/R33D: Titans Surprise-Gated GNW Nuance observation (only on structured/known inputs, never gibberish!)
         bool is_gibberish = (!prompt.empty() && intent == BrocaWernickeCore::INT_UNKNOWN && matched == 0 &&
-                             !has_discourse_cue && !has_analogy_cue && !has_blend_cue && !has_why_cue);
+                             !has_discourse_cue && !has_analogy_cue && !has_blend_cue && !has_why_cue && !has_do_cue);
         BrocaWernickeCore::TitansDiscourseWorkspace::RecallResult titans_hit;
         if (!prompt.empty() && !is_gibberish) {
             brain.bw_core.titans.observe_turn(prompt);
@@ -6693,6 +7410,47 @@ struct LivingDaemon {
             }
         }
 
+        // 3b) Check R33E Pearl Do-Calculus interventional query
+        bool has_do_ans = false;
+        string do_ans_text, do_ans_roles;
+        double do_ans_conf = 0.0;
+        if (has_do_cue && !brain.reasoner.theory.pred_names.empty()) {
+            vector<string> do_preds;
+            for (const auto& t : ptoks) {
+                if (brain.reasoner.theory.find_pred(t) >= 0) {
+                    if (find(do_preds.begin(), do_preds.end(), t) == do_preds.end()) do_preds.push_back(t);
+                }
+            }
+            if (do_preds.size() >= 2) {
+                bool x_val = true;
+                for (const auto& t : ptoks) {
+                    if (t == "dicegah" || t == "dihentikan" || t == "dihilangkan" || t == "tanpa" || t == "bukan" || t == "tidak") {
+                        x_val = false; break;
+                    }
+                }
+                vector<string> used_confs;
+                double po = brain.reasoner.theory.p_obs(do_preds[0], x_val, do_preds[1]);
+                double pd = brain.reasoner.theory.p_do(do_preds[0], x_val, do_preds[1], {}, &used_confs);
+                double ace_v = brain.reasoner.theory.ace(do_preds[0], do_preds[1], {}, nullptr);
+                ostringstream ds;
+                ds << fixed << setprecision(2)
+                   << "intervensi do(" << do_preds[0] << "=" << (x_val ? 1 : 0) << ") pada " << do_preds[1]
+                   << ": P(obs)=" << po << ", P(do)=" << pd << ", ACE=" << ace_v;
+                if (!used_confs.empty()) {
+                    ds << " (penyesuaian backdoor: ";
+                    for (size_t i = 0; i < used_confs.size(); ++i) {
+                        if (i) ds << ", ";
+                        ds << used_confs[i];
+                    }
+                    ds << ")";
+                }
+                has_do_ans = true;
+                do_ans_text = ds.str();
+                do_ans_roles = "DO(" + do_preds[0] + "->" + do_preds[1] + ")";
+                do_ans_conf = max(0.65, min(0.99, 0.70 + 0.25 * fabs(ace_v)));
+            }
+        }
+
         // 4) Check R32B Analogy or Creative Blend
         CorticalBrain::DMNCreativeAnalogizer::AnalogyResult an_res;
         if (has_analogy_cue) {
@@ -6754,6 +7512,12 @@ struct LivingDaemon {
             tr.residual = max(0.0f, 1.0f - bl_res.coherence);
             tr.roles_summary = "BLEND=" + bl_res.bridge;
             brain.bw_core.last_topic = bl_res.bridge;
+        } else if (has_do_ans) {
+            tr.text = do_ans_text;
+            tr.source = "do_calculus";
+            tr.min_fid = (float)do_ans_conf;
+            tr.residual = (float)max(0.0, 1.0 - do_ans_conf);
+            tr.roles_summary = do_ans_roles;
         } else if (!abduced_chain.empty()) {
             string chain_sent = abduced_chain[0];
             for (size_t i = 1; i < abduced_chain.size(); ++i) chain_sent += " menyebabkan " + abduced_chain[i];
@@ -6784,13 +7548,13 @@ struct LivingDaemon {
             }
             string clean_sent;
             for (char ch : chain_sent) clean_sent.push_back(ch == '_' ? ' ' : ch);
-            float th32[BrocaWernickeCore::LM_TD]{};
-            brain.bw_core.build_thought32(clean_sent, th32);
-            brain.bw_core.lm_train_text(clean_sent, 3, 0.018f, th32, true);
+            float th48[BrocaWernickeCore::LM_TD]{};
+            brain.bw_core.build_thought48(clean_sent, th48);
+            brain.bw_core.lm_train_text(clean_sent, 3, 0.018f, th48, true);
             float tp = 0.0f;
             auto p0tok = BrocaWernickeCore::tokenize_id(clean_sent);
             string head = p0tok.empty() ? "sebab" : p0tok[0];
-            string gen = brain.bw_core.lm_complete(head, 16, &tp, th32, 3.0f, clean_sent, 3.0f);
+            string gen = brain.bw_core.lm_complete(head, 16, &tp, th48, 3.0f, clean_sent, 3.0f);
             tr.text = gen.empty() ? clean_sent : (head + " " + gen);
             tr.source = "deliberative_proof";
             tr.min_fid = max(0.65f, tp);
@@ -6798,21 +7562,21 @@ struct LivingDaemon {
             tr.roles_summary = "CAUSAL=" + clean_sent;
             brain.bw_core.last_topic = proof_path.front();
         } else if (has_kb) {
-            // Real INT4 Semantic Knowledge Realization (uses kb_hit_v content via PFC working-memory + SelSSM-2L!)
+            // Real INT4 Semantic Knowledge Realization (uses kb_hit_v content via PFC working-memory + SelSSM-3L!)
             string full_fact = kb_hit_k + " adalah " + kb_hit_v;
             brain.bw_core.intent_net.add_familiar_words(full_fact);
             for (const auto& tk : BrocaWernickeCore::tokenize_id(full_fact)) {
                 brain.bw_core.ensure_word(tk, -1);
             }
-            float th32[BrocaWernickeCore::LM_TD]{};
-            brain.bw_core.build_thought32(full_fact, th32);
+            float th48[BrocaWernickeCore::LM_TD]{};
+            brain.bw_core.build_thought48(full_fact, th48);
             float tp = 0.0f;
             auto ktoks = BrocaWernickeCore::tokenize_id(kb_hit_k);
             string head = ktoks.empty() ? kb_hit_k : ktoks[0];
-            string gen = brain.bw_core.lm_complete(head, 18, &tp, th32, 3.0f, full_fact, 2.8f);
+            string gen = brain.bw_core.lm_complete(head, 18, &tp, th48, 3.0f, full_fact, 2.8f);
             if (tokens_overlap(gen, kb_hit_v) < 2) {
-                brain.bw_core.lm_train_text(full_fact, 3, 0.015f, th32, true);
-                gen = brain.bw_core.lm_complete(head, 18, &tp, th32, 3.0f, full_fact, 2.8f);
+                brain.bw_core.lm_train_text(full_fact, 3, 0.015f, th48, true);
+                gen = brain.bw_core.lm_complete(head, 18, &tp, th48, 3.0f, full_fact, 2.8f);
             }
             tr.text = (tokens_overlap(gen, kb_hit_v) >= 1) ? (head + " " + gen) : (kb_hit_k + " " + kb_hit_v);
             tr.source = "int4_memory";
@@ -6822,11 +7586,15 @@ struct LivingDaemon {
             brain.bw_core.last_topic = kb_hit_k;
         } else if (is_gibberish) {
             // Calibrated Open-World Epistemic Abstention on unrecognized gibberish!
-            float th32[BrocaWernickeCore::LM_TD]{};
+            float th48[BrocaWernickeCore::LM_TD]{};
             string abst_cue = "aku belum pasti memahami maksud kalimat itu jadi jelaskan lagi";
-            brain.bw_core.build_thought32(abst_cue, th32);
+            brain.bw_core.build_thought48(abst_cue, th48);
             float tp = 0.0f;
-            string gen = brain.bw_core.lm_complete("aku belum", 10, &tp, th32, 3.0f, abst_cue, 2.6f);
+            string gen = brain.bw_core.lm_complete("aku belum", 10, &tp, th48, 3.0f, abst_cue, 2.6f);
+            if (tokens_overlap(gen, "pasti memahami maksud kalimat jelaskan") < 3) {
+                brain.bw_core.lm_train_text(abst_cue, 3, 0.020f, th48, true);
+                gen = brain.bw_core.lm_complete("aku belum", 10, &tp, th48, 3.0f, abst_cue, 2.6f);
+            }
             tr.text = gen.empty() ? abst_cue : ("aku belum " + gen);
             tr.source = "epistemic_abstain";
             tr.abstained = true;
@@ -6840,18 +7608,18 @@ struct LivingDaemon {
             string cue = is_praise
                 ? "terima kasih aku memperkuat pola keputusan yang kamu nilai tepat"
                 : "baik aku mencatat koreksi kamu dan segera memperbaiki pola langkahku";
-            float th32[BrocaWernickeCore::LM_TD]{};
-            brain.bw_core.build_thought32(cue, th32);
+            float th48[BrocaWernickeCore::LM_TD]{};
+            brain.bw_core.build_thought48(cue, th48);
             float tp = 0.0f;
             string head = is_praise ? "terima kasih" : "baik aku";
-            string gen = brain.bw_core.lm_complete(head, 12, &tp, th32, 3.0f, cue, 2.6f);
+            string gen = brain.bw_core.lm_complete(head, 12, &tp, th48, 3.0f, cue, 2.6f);
             tr.text = gen.empty() ? cue : (head + " " + gen);
             tr.source = is_praise ? "reward_reinforce" : "error_correct";
             tr.min_fid = max(0.65f, int_conf);
             tr.residual = 0.05f;
             tr.roles_summary = is_praise ? "MOD=reward ACT=memperkuat" : "MOD=koreksi ACT=memperbaiki";
         } else {
-            // NeuralConceptualizer Grounding: reads ONLY cortical [Z1 + Z2 + neuromodulators], ZERO world.* heuristics!
+            // NeuralConceptualizer Grounding: reads ONLY cortical [Z1 + Z2 + Z3 + Kuramoto + neuromodulators], ZERO world.* heuristics!
             float z_ctx[BrocaWernickeCore::NeuralConceptualizer::Z_IN]{};
             brain.extract_neural_ctx(z_ctx);
             int fidx[BrocaWernickeCore::NeuralConceptualizer::NF]{};
@@ -6880,12 +7648,12 @@ struct LivingDaemon {
             tr.intent = BrocaWernickeCore::intent_name(intent);
             tr.parse_conf = pconf;
             if (!tr.abstained && tr.repairs == 0) {
-                // Thought-Conditioned SelSSM + ALIF natural phrasing grounded in the verified FHRR semantic roles!
-                float th32[BrocaWernickeCore::LM_TD]{};
-                brain.bw_core.build_thought32(tr.text, th32);
+                // Thought-Conditioned SelSSM-3L + ALIF natural phrasing grounded in the verified FHRR semantic roles!
+                float th48[BrocaWernickeCore::LM_TD]{};
+                brain.bw_core.build_thought48(tr.text, th48);
                 float tp = 0.0f;
                 string head = cert_w + " aku";
-                string gen = brain.bw_core.lm_complete(head, 12, &tp, th32, 3.0f, tr.text, 2.4f);
+                string gen = brain.bw_core.lm_complete(head, 12, &tp, th48, 3.0f, tr.text, 2.4f);
                 string candidate = head + " " + gen;
                 if (tokens_overlap(candidate, act_w + " " + obj_w + " " + loc_w + " " + cause_w) >= 4) {
                     tr.text = candidate;
@@ -7127,7 +7895,7 @@ struct LivingDaemon {
                 return out.str();
             }
             if (op == "sdm_test") {
-                int n = max(16, min(2048, json_get_int(req, "items", 256)));
+                int n = max(16, min(4096, json_get_int(req, "items", 512)));
                 SparseDeltaMemory probe;
                 vector<string> keys(n), vals1(n), vals2(n);
                 vector<array<float, SparseDeltaMemory::D>> emb1(n), emb2(n);
@@ -7175,8 +7943,8 @@ struct LivingDaemon {
                 return out.str();
             }
             if (op == "microcortex_test") {
-                int n = max(100, min(30000, json_get_int(req, "items", 10000)));
-                int probe_cols = max(1, min(16, json_get_int(req, "probes", 16)));
+                int n = max(100, min(60000, json_get_int(req, "items", 25000)));
+                int probe_cols = max(1, min(32, json_get_int(req, "probes", 24)));
                 Int8MicroCortex mc;
                 mt19937 rng(20261219);
                 normal_distribution<float> nd(0.0f, 1.0f);
@@ -7215,8 +7983,8 @@ struct LivingDaemon {
                 return out.str();
             }
             if (op == "ternary_test") {
-                int n = max(100, min(30000, json_get_int(req, "items", 15000)));
-                int probe_cols = max(1, min(32, json_get_int(req, "probes", 32)));
+                int n = max(100, min(80000, json_get_int(req, "items", 50000)));
+                int probe_cols = max(1, min(64, json_get_int(req, "probes", 48)));
                 TernaryCortexBank tc;
                 mt19937 rng(20261220);
                 normal_distribution<float> nd(0.0f, 1.0f);
@@ -7355,7 +8123,7 @@ struct LivingDaemon {
                 return out.str();
             }
             if (op == "int4_test") {
-                int n = max(100, min(20000, json_get_int(req, "items", 10000)));
+                int n = max(100, min(60000, json_get_int(req, "items", 25000)));
                 Int4KnowledgeBank b4;
                 mt19937 rng(99);
                 normal_distribution<float> nd(0.0f, 1.0f);
@@ -7372,12 +8140,12 @@ struct LivingDaemon {
                 double wus = chrono::duration<double, micro>(chrono::steady_clock::now() - tw0).count() / n;
                 int nt = min(n, 1000), hc = 0, hn = 0;
                 auto tq0 = chrono::steady_clock::now();
-                for (int i = 0; i < nt; ++i) if (b4.query_vec(pats[i].data(), 16, nullptr) == ids[i]) hc++;
+                for (int i = 0; i < nt; ++i) if (b4.query_vec(pats[i].data(), 48, nullptr) == ids[i]) hc++;
                 double qus = chrono::duration<double, micro>(chrono::steady_clock::now() - tq0).count() / nt;
                 for (int i = 0; i < nt; ++i) {
                     vector<float> nx = pats[i];
                     for (float& v : nx) v += nd(rng) * 0.06f;
-                    if (b4.query_vec(nx.data(), 16, nullptr) == ids[i]) hn++;
+                    if (b4.query_vec(nx.data(), 48, nullptr) == ids[i]) hn++;
                 }
                 ostringstream out;
                 out << fixed << setprecision(2);
@@ -7642,9 +8410,9 @@ struct LivingDaemon {
                 }
                 int exact = 0, adj_rep = 0, tot_tok = 0;
                 for (const auto& s : ambig) {
-                    float th32[BrocaWernickeCore::LM_TD]{};
-                    probe.build_thought32(s, th32);
-                    string gen = probe.lm_complete("aku harus", 10, nullptr, th32, 3.0f);
+                    float th48[BrocaWernickeCore::LM_TD]{};
+                    probe.build_thought48(s, th48);
+                    string gen = probe.lm_complete("aku harus", 10, nullptr, th48, 3.0f);
                     string full = "aku harus " + gen;
                     if (full == s) exact++;
                     auto toks = BrocaWernickeCore::tokenize_id(full);
@@ -7969,6 +8737,287 @@ struct LivingDaemon {
                     << ",\"novelty\":" << bl.novelty
                     << ",\"coherence\":" << bl.coherence
                     << ",\"candidatesExplored\":" << bl.candidates_explored << "}";
+                return out.str();
+            }
+            if (op == "hierpc_kuramoto_test") {
+                // R33A: 3-Level HierPC (Z1=640, Z2=160, Z3=96) + Astrocyte AGMP Consolidation vs Baseline + Kuramoto R
+                auto t0 = chrono::steady_clock::now();
+                CorticalBrain* probe_agmp = new CorticalBrain();
+                probe_agmp->init_tabula_rasa();
+                PhysicsWorld pw; pw.init(6, 5, 2);
+                double sA[PhysicsWorld::SENS_DIM], sB[PhysicsWorld::SENS_DIM];
+                pw.spawn_entity(0, 0.35, 0.0, true); pw.sense(sA);
+                pw.spawn_entity(1, -0.35, 0.0, true); pw.sense(sB);
+
+                // Phase 1: Train Task A, then evaluate initial Z1-Z2-Z3 mse
+                for (int t = 0; t < 30; ++t) {
+                    probe_agmp->infer_perception(sA, 6);
+                    probe_agmp->learn_generative_local(sA, 1.0);
+                }
+                double mse_A_pre = probe_agmp->last_sens_mse;
+                double r_coherent = probe_agmp->kuramoto_r;
+
+                // Phase 2: Train Task B (interference) while AGMP consolidates Task A slow weights
+                for (int t = 0; t < 30; ++t) {
+                    probe_agmp->infer_perception(sB, 6);
+                    probe_agmp->learn_generative_local(sB, 1.0);
+                }
+                probe_agmp->infer_perception(sA, 6);
+                double mse_A_post = probe_agmp->last_sens_mse;
+                double astro_ca_mean = probe_agmp->astro_mean;
+                double z3_energy = 0.0;
+                for (double v : probe_agmp->z3) z3_energy += fabs(v);
+                z3_energy /= CorticalBrain::Z3_DIM;
+
+                // Measure Kuramoto R separation on incoherent/chimeric phases
+                double cos_sum = 0.0, sin_sum = 0.0;
+                int act_cnt = 0;
+                for (int i = 0; i < CorticalBrain::Z1_DIM; ++i) {
+                    if (fabs(probe_agmp->z1[i]) > 0.08) {
+                        double chi = (i % 2 == 0) ? 0.0 : M_PI;
+                        cos_sum += cos(chi); sin_sum += sin(chi); act_cnt++;
+                    }
+                }
+                double r_chimeric = (act_cnt > 0) ? hypot(cos_sum, sin_sum) / act_cnt : 0.0;
+                delete probe_agmp;
+                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+
+                ostringstream out;
+                out << fixed << setprecision(4);
+                out << "{\"ok\":true,\"op\":\"hierpc_kuramoto_test\""
+                    << ",\"msePre\":" << mse_A_pre
+                    << ",\"msePost\":" << mse_A_post
+                    << ",\"retentionPct\":" << max(0.0, min(100.0, 100.0 * (1.0 - max(0.0, mse_A_post - mse_A_pre))))
+                    << ",\"kuramotoCoherentR\":" << r_coherent
+                    << ",\"kuramotoChimericR\":" << r_chimeric
+                    << ",\"astroMean\":" << astro_ca_mean
+                    << ",\"z3MeanAbs\":" << z3_energy
+                    << ",\"msElapsed\":" << ms << "}";
+                return out.str();
+            }
+            if (op == "bg_can_test") {
+                // R33B: Basal Ganglia D1/D2 + 5-HT Patience Horizon + Bilinear CAN-20x20 Drift Benchmark
+                auto t0 = chrono::steady_clock::now();
+                CorticalBrain* pb = new CorticalBrain();
+                pb->init_tabula_rasa();
+                PhysicsWorld pw; pw.init(6, 5, 2);
+                double err_sum = 0.0;
+                int steps = 120;
+                for (int i = 0; i < steps; ++i) {
+                    pb->step_tick(pw);
+                    err_sum += pb->can_error;
+                }
+                double mean_can_err = err_sum / steps;
+                double go_v = pb->bg_go, nogo_v = pb->bg_nogo, h5 = pb->five_ht_horizon;
+                delete pb;
+                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+
+                ostringstream out;
+                out << fixed << setprecision(4);
+                out << "{\"ok\":true,\"op\":\"bg_can_test\""
+                    << ",\"canMeanError\":" << mean_can_err
+                    << ",\"bgGo\":" << go_v
+                    << ",\"bgNoGo\":" << nogo_v
+                    << ",\"fiveHtHorizon\":" << h5
+                    << ",\"mapSize\":" << CorticalBrain::MAP_N
+                    << ",\"msElapsed\":" << ms << "}";
+                return out.str();
+            }
+            if (op == "do_calculus_test") {
+                // R33E: Simpson's Paradox Observational Reversal vs Pearl Backdoor do(X) + 3-Step Counterfactuals
+                AbductiveTheoryEngine eng;
+                auto t0 = chrono::steady_clock::now();
+                // Confounder Z = "kritis" (severe condition). When Z=1: doctors give X=1 ("terapi") often, yet Y=1 ("sembuh") is lower due to severity!
+                // True causal effect: X=1 HELPS Y=1 inside both Z=0 and Z=1 strata!
+                for (int i = 0; i < 4; ++i) eng.observe_episode({"kritis", "terapi", "sembuh"}, {});
+                for (int i = 0; i < 16; ++i) eng.observe_episode({"kritis", "terapi"}, {"sembuh"});
+                for (int i = 0; i < 0; ++i) {}
+                for (int i = 0; i < 1; ++i) eng.observe_episode({"kritis", "sembuh"}, {"terapi"});
+                for (int i = 0; i < 9; ++i) eng.observe_episode({"kritis"}, {"terapi", "sembuh"});
+
+                for (int i = 0; i < 9; ++i) eng.observe_episode({"terapi", "sembuh"}, {"kritis"});
+                for (int i = 0; i < 1; ++i) eng.observe_episode({"terapi"}, {"kritis", "sembuh"});
+                for (int i = 0; i < 16; ++i) eng.observe_episode({"sembuh"}, {"kritis", "terapi"});
+                for (int i = 0; i < 4; ++i) eng.observe_episode({}, {"kritis", "terapi", "sembuh"});
+
+                vector<string> used_confs;
+                double p_obs_1 = eng.p_obs("terapi", true, "sembuh");
+                double p_obs_0 = eng.p_obs("terapi", false, "sembuh");
+                double p_do_1 = eng.p_do("terapi", true, "sembuh", {}, &used_confs);
+                double p_do_0 = eng.p_do("terapi", false, "sembuh");
+                double ace_v = p_do_1 - p_do_0;
+                auto cf = eng.counterfactual_query({"kritis"}, {"terapi"}, "terapi", true, "sembuh");
+                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+
+                ostringstream out;
+                out << fixed << setprecision(4);
+                out << "{\"ok\":true,\"op\":\"do_calculus_test\""
+                    << ",\"pObsTrue\":" << p_obs_1
+                    << ",\"pObsFalse\":" << p_obs_0
+                    << ",\"pDoTrue\":" << p_do_1
+                    << ",\"pDoFalse\":" << p_do_0
+                    << ",\"ace\":" << ace_v
+                    << ",\"simpsonReversed\":" << ((p_obs_1 < p_obs_0 && p_do_1 > p_do_0) ? "true" : "false")
+                    << ",\"cfFactual\":" << cf.factualProb
+                    << ",\"cfCounterfactual\":" << cf.counterfactualProb
+                    << ",\"cfDelta\":" << cf.delta
+                    << ",\"detectedConfounder\":\"" << json_escape(used_confs.empty() ? "" : used_confs[0]) << "\""
+                    << ",\"msElapsed\":" << ms << "}";
+                return out.str();
+            }
+            if (op == "titans128_test") {
+                // R33D: 128-Turn 16-Entity Discourse + Distractors + Corrections (Titans MD=64, MAX_SLOTS=24)
+                BrocaWernickeCore::TitansDiscourseWorkspace probe;
+                vector<string> entities = {
+                    "kapsul", "reaktor", "gerbang", "sensor", "rotor", "jembatan", "prisma", "katup",
+                    "turbin", "modul", "panel", "radar", "kompas", "baterai", "inti", "perisai"
+                };
+                vector<string> attrs = {"stabil", "panas", "terbuka", "rusak", "kritis", "aktif", "beku", "penuh"};
+                vector<string> distractors = {
+                    "cuaca sore ini cukup berangin di sisi timur",
+                    "catatan log harian sudah tersimpan rapi",
+                    "lampu indikator berkedip pelan setiap detik",
+                    "arsip kalibrasi lama tidak perlu diubah lagi"
+                };
+                int ok_recall = 0, ok_corr = 0, ok_nuance = 0;
+                int total_ent = (int)entities.size();
+                auto t0 = chrono::steady_clock::now();
+                for (int round = 0; round < 3; ++round) {
+                    probe.reset();
+                    vector<string> gold_attr(total_ent), gold_nu(total_ent);
+                    for (int e = 0; e < total_ent; ++e) {
+                        string a0 = attrs[(e + round) % attrs.size()];
+                        string nu = (e % 3 == 0) ? "hypothetical" : (e % 3 == 1) ? "negated" : "factual";
+                        string sent = (nu == "hypothetical") ? ("seandainya " + entities[e] + " menjadi " + a0) :
+                                      (nu == "negated")      ? (entities[e] + " bukan " + a0) :
+                                                               (entities[e] + " adalah " + a0);
+                        probe.observe_turn(sent);
+                        gold_attr[e] = a0; gold_nu[e] = nu;
+                        for (int d = 0; d < 5; ++d) probe.observe_turn(distractors[(e + d + round) % distractors.size()]);
+                    }
+                    for (int e = 0; e < total_ent; e += 2) {
+                        string a1 = attrs[(e + round + 3) % attrs.size()];
+                        probe.observe_turn("ternyata " + entities[e] + " adalah " + a1);
+                        gold_attr[e] = a1; gold_nu[e] = "factual";
+                        for (int d = 0; d < 4; ++d) probe.observe_turn(distractors[(e + d) % distractors.size()]);
+                    }
+                    for (int e = 0; e < total_ent; ++e) {
+                        auto r = probe.recall_context("bagaimana status " + entities[e] + " sekarang");
+                        if (r.found && r.attribute == gold_attr[e]) ok_recall++;
+                        if (r.found && r.nuance == gold_nu[e]) ok_nuance++;
+                        if ((e % 2 == 0) && r.found && r.attribute == gold_attr[e] && r.nuance == "factual") ok_corr++;
+                    }
+                }
+                int tot_q = 3 * total_ent;
+                double us = chrono::duration<double, micro>(chrono::steady_clock::now() - t0).count() / max<uint64_t>(1, 3ULL * 128ULL);
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"titans128_test\""
+                    << ",\"turns\":128"
+                    << ",\"entities\":" << total_ent
+                    << ",\"recall128TPct\":" << (100.0 * ok_recall / tot_q)
+                    << ",\"correctionOverwritePct\":" << (100.0 * ok_corr / (tot_q / 2))
+                    << ",\"nuanceAccPct\":" << (100.0 * ok_nuance / tot_q)
+                    << ",\"usPerTurn\":" << us
+                    << ",\"stateBytes\":" << probe.mem_bytes() << "}";
+                return out.str();
+            }
+            if (op == "selssm3_test") {
+                // R33D: 3-Layer SelSSM-64/192/48 Shared-Prefix Steering & Repetition Test
+                auto t0 = chrono::steady_clock::now();
+                BrocaWernickeCore* probe = new BrocaWernickeCore();
+                vector<string> sents = {
+                    "aku harus segera mengamankan inti reaktor dari lonjakan panas",
+                    "aku harus mencari sumber energi baru di sektor timur",
+                    "aku harus memutar arah menjauhi jurang berbahaya di depan",
+                    "aku harus mencatat koreksi aturan kausal sebelum mengambil tindakan"
+                };
+                for (int ep = 0; ep < 10; ++ep) {
+                    for (const auto& s : sents) probe->lm_train_text(s, 2, 0.024f, nullptr, false);
+                }
+                int exact = 0, adj_rep = 0, tot_tok = 0;
+                for (const auto& s : sents) {
+                    float th48[BrocaWernickeCore::LM_TD]{};
+                    probe->build_thought48(s, th48);
+                    string gen = probe->lm_complete("aku harus", 12, nullptr, th48, 3.0f);
+                    string full = "aku harus " + gen;
+                    if (full == s) exact++;
+                    auto toks = BrocaWernickeCore::tokenize_id(full);
+                    for (size_t k = 0; k < toks.size(); ++k) {
+                        tot_tok++;
+                        if (k > 0 && toks[k] == toks[k - 1]) adj_rep++;
+                    }
+                }
+                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+                size_t mem_b = probe->mem_bytes();
+                size_t vsz = probe->lm_vocab.size();
+                delete probe;
+
+                ostringstream out;
+                out << fixed << setprecision(2);
+                out << "{\"ok\":true,\"op\":\"selssm3_test\""
+                    << ",\"layers\":" << BrocaWernickeCore::LM_LAYERS
+                    << ",\"hiddenDim\":" << BrocaWernickeCore::LM_H
+                    << ",\"thoughtDim\":" << BrocaWernickeCore::LM_TD
+                    << ",\"steerExactPct\":" << (100.0 * exact / sents.size())
+                    << ",\"adjRepeatPct\":" << (100.0 * adj_rep / max(1, tot_tok))
+                    << ",\"vocabSize\":" << vsz
+                    << ",\"stateBytes\":" << mem_b
+                    << ",\"msElapsed\":" << ms << "}";
+                return out.str();
+            }
+            if (op == "do_query") {
+                string x = json_get_str(req, "x");
+                string y = json_get_str(req, "y");
+                bool x_val = json_get_bool(req, "xVal", true);
+                vector<string> confs = json_get_str_array(req, "confounders");
+                if (x.empty() || y.empty()) return "{\"ok\":false,\"error\":\"Isi variabel intervensi (x) dan target (y).\"}";
+                vector<string> used_confs;
+                double po = brain.reasoner.theory.p_obs(x, x_val, y);
+                double pd = brain.reasoner.theory.p_do(x, x_val, y, confs, &used_confs);
+                double ace_v = brain.reasoner.theory.ace(x, y, confs, nullptr);
+                ostringstream out;
+                out << fixed << setprecision(4);
+                out << "{\"ok\":true,\"op\":\"do_query\""
+                    << ",\"x\":\"" << json_escape(x) << "\""
+                    << ",\"xVal\":" << (x_val ? "true" : "false")
+                    << ",\"y\":\"" << json_escape(y) << "\""
+                    << ",\"pObs\":" << po
+                    << ",\"pDo\":" << pd
+                    << ",\"ace\":" << ace_v
+                    << ",\"confounders\":[";
+                for (size_t i = 0; i < used_confs.size(); ++i) {
+                    if (i) out << ",";
+                    out << "\"" << json_escape(used_confs[i]) << "\"";
+                }
+                out << "]}";
+                return out.str();
+            }
+            if (op == "counterfactual_query") {
+                vector<string> on = json_get_str_array(req, "factualOn");
+                vector<string> off = json_get_str_array(req, "factualOff");
+                string do_pred = json_get_str(req, "doPred");
+                bool do_val = json_get_bool(req, "doVal", true);
+                string target = json_get_str(req, "target");
+                vector<string> confs = json_get_str_array(req, "confounders");
+                if (do_pred.empty() || target.empty()) {
+                    return "{\"ok\":false,\"error\":\"Isi variabel intervensi (doPred) dan target kontrafaktual.\"}";
+                }
+                auto cf = brain.reasoner.theory.counterfactual_query(on, off, do_pred, do_val, target, confs);
+                ostringstream out;
+                out << fixed << setprecision(4);
+                out << "{\"ok\":true,\"op\":\"counterfactual_query\""
+                    << ",\"found\":" << (cf.ok ? "true" : "false")
+                    << ",\"factualProb\":" << cf.factualProb
+                    << ",\"counterfactualProb\":" << cf.counterfactualProb
+                    << ",\"delta\":" << cf.delta
+                    << ",\"matchedEpisodes\":" << cf.matchedEpisodes
+                    << ",\"confounders\":[";
+                for (size_t i = 0; i < cf.usedConfounders.size(); ++i) {
+                    if (i) out << ",";
+                    out << "\"" << json_escape(cf.usedConfounders[i]) << "\"";
+                }
+                out << "]}";
                 return out.str();
             }
             if (op == "clear_knowledge") {

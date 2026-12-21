@@ -357,26 +357,26 @@ async function bootstrap() {
         return;
       }
       if (op === "sdm_test") {
-        const rawItems = Math.round(Number(req.body?.items ?? 256));
-        const items = Number.isFinite(rawItems) ? Math.max(16, Math.min(2048, rawItems)) : 256;
+        const rawItems = Math.round(Number(req.body?.items ?? 512));
+        const items = Number.isFinite(rawItems) ? Math.max(16, Math.min(4096, rawItems)) : 512;
         const data = await bridge.send({ cmd: "reason_op", op, items });
         res.json(data);
         return;
       }
       if (op === "microcortex_test") {
-        const rawItems = Math.round(Number(req.body?.items ?? 10000));
-        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(30000, rawItems)) : 10000;
-        const rawProbes = Math.round(Number(req.body?.probes ?? 16));
-        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(16, rawProbes)) : 16;
+        const rawItems = Math.round(Number(req.body?.items ?? 25000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(60000, rawItems)) : 25000;
+        const rawProbes = Math.round(Number(req.body?.probes ?? 24));
+        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(32, rawProbes)) : 24;
         const data = await bridge.send({ cmd: "reason_op", op, items, probes });
         res.json(data);
         return;
       }
       if (op === "ternary_test") {
-        const rawItems = Math.round(Number(req.body?.items ?? 15000));
-        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(30000, rawItems)) : 15000;
-        const rawProbes = Math.round(Number(req.body?.probes ?? 32));
-        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(32, rawProbes)) : 32;
+        const rawItems = Math.round(Number(req.body?.items ?? 50000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(80000, rawItems)) : 50000;
+        const rawProbes = Math.round(Number(req.body?.probes ?? 48));
+        const probes = Number.isFinite(rawProbes) ? Math.max(1, Math.min(64, rawProbes)) : 48;
         const data = await bridge.send({ cmd: "reason_op", op, items, probes });
         res.json(data);
         return;
@@ -396,8 +396,8 @@ async function bootstrap() {
         return;
       }
       if (op === "int4_test") {
-        const rawItems = Math.round(Number(req.body?.items ?? 10000));
-        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(20000, rawItems)) : 10000;
+        const rawItems = Math.round(Number(req.body?.items ?? 25000));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(60000, rawItems)) : 25000;
         const data = await bridge.send({ cmd: "reason_op", op, items });
         res.json(data);
         return;
@@ -475,9 +475,70 @@ async function bootstrap() {
         op === "titans_test" ||
         op === "analogy_test" ||
         op === "theory_test" ||
-        op === "morpheme_test"
+        op === "morpheme_test" ||
+        op === "hierpc_kuramoto_test" ||
+        op === "bg_can_test" ||
+        op === "do_calculus_test" ||
+        op === "titans128_test" ||
+        op === "selssm3_test"
       ) {
         const data = await bridge.send({ cmd: "reason_op", op });
+        res.json(data);
+        return;
+      }
+      if (op === "do_query") {
+        const x = typeof req.body?.x === "string" ? req.body.x.trim().slice(0, 64) : "";
+        const y = typeof req.body?.y === "string" ? req.body.y.trim().slice(0, 64) : "";
+        if (!x || !y) {
+          res.status(400).json({ ok: false, error: "Isi variabel intervensi (x) dan target (y)." });
+          return;
+        }
+        const confounders = Array.isArray(req.body?.confounders)
+          ? req.body.confounders
+              .filter((c: unknown): c is string => typeof c === "string")
+              .map((s: string) => s.trim().slice(0, 64))
+              .filter(Boolean)
+              .slice(0, 8)
+          : [];
+        const data = await bridge.send({
+          cmd: "reason_op",
+          op,
+          x,
+          y,
+          xVal: req.body?.xVal !== false,
+          confounders,
+        });
+        res.json(data);
+        return;
+      }
+      if (op === "counterfactual_query") {
+        const parseArr = (v: unknown) =>
+          Array.isArray(v)
+            ? v
+                .filter((c: unknown): c is string => typeof c === "string")
+                .map((s: string) => s.trim().slice(0, 64))
+                .filter(Boolean)
+                .slice(0, 8)
+            : [];
+        const factualOn = parseArr(req.body?.factualOn);
+        const factualOff = parseArr(req.body?.factualOff);
+        const confounders = parseArr(req.body?.confounders);
+        const doPred = typeof req.body?.doPred === "string" ? req.body.doPred.trim().slice(0, 64) : "";
+        const target = typeof req.body?.target === "string" ? req.body.target.trim().slice(0, 64) : "";
+        if (!doPred || !target) {
+          res.status(400).json({ ok: false, error: "Isi variabel intervensi (doPred) dan target kontrafaktual." });
+          return;
+        }
+        const data = await bridge.send({
+          cmd: "reason_op",
+          op,
+          factualOn,
+          factualOff,
+          doPred,
+          doVal: req.body?.doVal !== false,
+          target,
+          confounders,
+        });
         res.json(data);
         return;
       }

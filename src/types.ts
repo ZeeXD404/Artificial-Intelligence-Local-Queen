@@ -28,6 +28,12 @@ export interface BioCircuitsStatus {
   amygdalaThreat: number;
   tbAgreement?: number;
   tbConsensusConf?: number;
+  kuramotoR?: number;
+  astroMean?: number;
+  canError?: number;
+  bgGo?: number;
+  bgNoGo?: number;
+  fiveHtHorizon?: number;
 }
 
 export interface AgentTelemetry {
@@ -138,6 +144,7 @@ export interface BrainState {
   predictedSensors: number[];
   z1: number[];
   z2: number[];
+  z3?: number[];
   workingMemory?: WorkingMemorySlot[];
   actionEfe: ActionEfeEval[];
   imaginedPath: TrajectoryPoint[];
@@ -159,6 +166,7 @@ export interface ArchitectureTelemetry {
   amygdalaMode?: number;
   z1Dim: number;
   z2Dim: number;
+  z3Dim?: number;
   hDim: number;
   dendriteBranches?: number;
   activeBranch?: number;
@@ -237,6 +245,7 @@ export interface BrocaWernickeTelemetry {
   lastLmNext: string;
   titansTurns?: number;
   titansSlots?: number;
+  titansMaxSlots?: number;
   titansLastNuance?: string;
   titansSurprise?: number;
 }
@@ -559,6 +568,101 @@ export interface CreativeBlendResponse {
   novelty: number;
   coherence: number;
   candidatesExplored: number;
+  error?: string;
+}
+
+export interface HierPcKuramotoTestResponse {
+  ok: boolean;
+  op: string;
+  msePre: number;
+  msePost: number;
+  retentionPct: number;
+  kuramotoCoherentR: number;
+  kuramotoChimericR: number;
+  astroMean: number;
+  z3MeanAbs: number;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface BgCanTestResponse {
+  ok: boolean;
+  op: string;
+  canMeanError: number;
+  bgGo: number;
+  bgNoGo: number;
+  fiveHtHorizon: number;
+  mapSize: number;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface DoCalculusTestResponse {
+  ok: boolean;
+  op: string;
+  pObsTrue: number;
+  pObsFalse: number;
+  pDoTrue: number;
+  pDoFalse: number;
+  ace: number;
+  simpsonReversed: boolean;
+  cfFactual: number;
+  cfCounterfactual: number;
+  cfDelta: number;
+  detectedConfounder: string;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface Titans128TestResponse {
+  ok: boolean;
+  op: string;
+  turns: number;
+  entities: number;
+  recall128TPct: number;
+  correctionOverwritePct: number;
+  nuanceAccPct: number;
+  usPerTurn: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface SelSsm3TestResponse {
+  ok: boolean;
+  op: string;
+  layers: number;
+  hiddenDim: number;
+  thoughtDim: number;
+  steerExactPct: number;
+  adjRepeatPct: number;
+  vocabSize: number;
+  stateBytes: number;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface DoQueryResponse {
+  ok: boolean;
+  op: string;
+  x: string;
+  xVal: boolean;
+  y: string;
+  pObs: number;
+  pDo: number;
+  ace: number;
+  confounders: string[];
+  error?: string;
+}
+
+export interface CounterfactualQueryResponse {
+  ok: boolean;
+  op: string;
+  found: boolean;
+  factualProb: number;
+  counterfactualProb: number;
+  delta: number;
+  matchedEpisodes: number;
+  confounders: string[];
   error?: string;
 }
 
