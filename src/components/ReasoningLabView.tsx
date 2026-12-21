@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Activity, ArrowRight, BookOpen, CheckCircle2, Compass, Cpu, Database, FlaskConical, GitBranch, Layers, MessageSquare, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import type {
   AbduceObserveResponse,
+  ActiveCortexTestResponse,
   AnalogySolveResponse,
   AnalogyTestResponse,
   BgCanTestResponse,
@@ -9,25 +10,22 @@ import type {
   BrocaMonitorTestResponse,
   CounterfactualQueryResponse,
   CreativeBlendResponse,
+  CtgwUnifiedTestResponse,
   DoCalculusTestResponse,
   DoQueryResponse,
   FhrrTestResponse,
   HierPcKuramotoTestResponse,
   IngestKnowledgeResponse,
-  Int4TestResponse,
   KnowledgeQueryResponse,
   LmCoherenceTestResponse,
-  MicrocortexTestResponse,
   MorphemeTestResponse,
   NeuralConceptTestResponse,
   ProofResult,
   ReasonOpResponse,
-  SdmTestResponse,
   SelSsm3TestResponse,
   SsmLmCompleteResponse,
   SsmLmTrainResponse,
   SsmTestResponse,
-  TernaryTestResponse,
   TheoryTestResponse,
   ThinkSpeakResponse,
   ThoughtSpeakTestResponse,
@@ -54,18 +52,13 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
   const [qGoalNeg, setQGoalNeg] = useState(false);
   const [qMaxDepth, setQMaxDepth] = useState("8");
 
-  const [sdmItems, setSdmItems] = useState("2048");
-  const [sdmResult, setSdmResult] = useState<SdmTestResponse | null>(null);
-  const [mcItems, setMcItems] = useState("25000");
-  const [mcResult, setMcResult] = useState<MicrocortexTestResponse | null>(null);
-  const [tcItems, setTcItems] = useState("50000");
-  const [tcResult, setTcResult] = useState<TernaryTestResponse | null>(null);
+  const [acItems, setAcItems] = useState("8000");
+  const [acResult, setAcResult] = useState<ActiveCortexTestResponse | null>(null);
+  const [ctgwResult, setCtgwResult] = useState<CtgwUnifiedTestResponse | null>(null);
   const [ssmDelay, setSsmDelay] = useState("512");
   const [ssmResult, setSsmResult] = useState<SsmTestResponse | null>(null);
   const [fhrrDepth, setFhrrDepth] = useState("6");
   const [fhrrResult, setFhrrResult] = useState<FhrrTestResponse | null>(null);
-  const [int4Items, setInt4Items] = useState("25000");
-  const [int4Result, setInt4Result] = useState<Int4TestResponse | null>(null);
   const [kbKey, setKbKey] = useState("");
   const [kbVal, setKbVal] = useState("");
   const [kbQuery, setKbQuery] = useState("");
@@ -133,7 +126,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = (await res.json()) as ReasonOpResponse & SdmTestResponse;
+      const data = (await res.json()) as ReasonOpResponse;
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "Operasi penalaran gagal");
       }
@@ -216,61 +209,48 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
     }
   };
 
-  const handleSdmTest = async () => {
-    const items = Math.max(16, Math.min(4096, Number(sdmItems) || 2048));
-    const data = await postReason({ op: "sdm_test", items });
-    if (data) {
-      setSdmResult(data as SdmTestResponse);
-      setMsg({
-        kind: "ok",
-        text: `Uji SDM-2048 (${data.items} item): Recall ${data.recallPct.toFixed(2)}%, Overwrite ${data.overwritePct.toFixed(2)}%, ${data.avgWriteUs.toFixed(2)} µs/write`,
-      });
-    }
-  };
-
-  const handleMicrocortexTest = async () => {
-    const items = Math.max(100, Math.min(60000, Number(mcItems) || 25000));
+  const handleActiveCortexTest = async () => {
+    const items = Math.max(100, Math.min(30000, Number(acItems) || 8000));
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch("/api/brain/reason", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "microcortex_test", items, probes: 24 }),
+        body: JSON.stringify({ op: "active_cortex_test", items }),
       });
-      const data = (await res.json()) as MicrocortexTestResponse;
-      if (!res.ok || !data.ok) throw new Error(data.error || "Uji microcolumn gagal");
-      setMcResult(data);
+      const data = (await res.json()) as ActiveCortexTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji ActivePredictiveCortex gagal");
+      setAcResult(data);
       setMsg({
         kind: "ok",
-        text: `Uji INT8 Microcortex (${data.stored} pola): Clean@1 ${data.cleanPct.toFixed(2)}%, Noisy@1 ${data.noisyPct.toFixed(2)}%, ${data.avgQueryUs.toFixed(2)} µs/query`,
+        text: `ActivePredictiveCortex (${data.totalNeurons.toLocaleString("id-ID")} aktif, pasif=${data.passiveNeurons}): Clean=${data.cleanPct.toFixed(1)}%, Noisy=${data.noisyPct.toFixed(1)}%, SWR=${data.swrLosslessPct.toFixed(1)}% (${data.avgQueryUs.toFixed(2)} µs/q)`,
       });
     } catch (err) {
-      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji microcolumn" });
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji Active Cortex" });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleTernaryTest = async () => {
-    const items = Math.max(100, Math.min(80000, Number(tcItems) || 50000));
+  const handleCtgwTest = async () => {
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch("/api/brain/reason", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "ternary_test", items, probes: 48 }),
+        body: JSON.stringify({ op: "ctgw_unified_test" }),
       });
-      const data = (await res.json()) as TernaryTestResponse;
-      if (!res.ok || !data.ok) throw new Error(data.error || "Uji ternary bitplane gagal");
-      setTcResult(data);
+      const data = (await res.json()) as CtgwUnifiedTestResponse;
+      if (!res.ok || !data.ok) throw new Error(data.error || "Uji CTGW terpadu gagal");
+      setCtgwResult(data);
       setMsg({
         kind: "ok",
-        text: `Uji 2-Bit Ternary (${data.stored} pola, ${data.simdArch ?? "CPU"}): Clean@1 ${data.cleanPct.toFixed(2)}%, Noisy@1 ${data.noisyPct.toFixed(2)}%, ${data.avgQueryUs.toFixed(2)} µs/query`,
+        text: `CTGW 6-Aliran: ${data.passedCases}/${data.totalCases} (${data.accPct.toFixed(1)}%), R_body=${data.kuramotoBodyR.toFixed(3)}, R_abstain=${data.kuramotoAbstainR.toFixed(3)} (${data.msElapsed.toFixed(2)} ms)`,
       });
     } catch (err) {
-      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji ternary" });
+      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji CTGW" });
     } finally {
       setBusy(false);
     }
@@ -324,30 +304,6 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
     }
   };
 
-  const handleInt4Test = async () => {
-    const items = Math.max(100, Math.min(60000, Number(int4Items) || 25000));
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/brain/reason", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "int4_test", items }),
-      });
-      const data = (await res.json()) as Int4TestResponse;
-      if (!res.ok || !data.ok) throw new Error(data.error || "Uji INT4 gagal");
-      setInt4Result(data);
-      setMsg({
-        kind: "ok",
-        text: `Uji INT4 (${data.stored} pola): Clean@1 ${data.cleanPct.toFixed(2)}%, Noisy@1 ${data.noisyPct.toFixed(2)}%, ${data.avgQueryUs.toFixed(2)} µs/q`,
-      });
-    } catch (err) {
-      setMsg({ kind: "err", text: err instanceof Error ? err.message : "Gagal menjalankan uji INT4" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleIngestKb = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!kbKey.trim() || !kbVal.trim()) return;
@@ -364,7 +320,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
       await onRefresh();
       setMsg({
         kind: "ok",
-        text: `Konsep "${data.key}" disimpan lokal ke INT4 slot #${data.slot} (total: ${data.int4Concepts} konsep).`,
+        text: `Konsep "${data.key}" disimpan ke Hippocampus & Neocortex aktif slot #${data.slot} (total: ${data.int4Concepts} konsep).`,
       });
       setKbKey("");
       setKbVal("");
@@ -896,7 +852,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
       setBlendResult(null);
       setDoQueryRes(null);
       setCfRes(null);
-      setMsg({ kind: "ok", text: "Aturan, fakta, episode teori, SDM-2048, INT8 Microcortex, Ternary, INT4 Bank, dan SelectiveSSM dikosongkan." });
+      setMsg({ kind: "ok", text: "Aturan, fakta, episode teori, Neocortex, Hippocampus Sheet, dan SelectiveSSM dikosongkan." });
     }
   };
 
@@ -907,11 +863,12 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Arsitektur {arch?.version ?? "LIVEBR14"} — 100% Lokal Non-Transformer ({arch?.simdArch ?? "SIMD"})
+              Arsitektur {arch?.version ?? "LIVEBR15"} — Satu Otak Kecerdasan Buatan Non-Transformer ({arch?.simdArch ?? "SIMD"})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron nyata` : "1.057.939 neuron nyata"} ·{" "}
-              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "146+ juta sinaps"} · HierPC Z1-Z2-Z3 + Kuramoto + Astrocyte AGMP + BG/5-HT/CAN-20 + Pearl Do-Calculus + Titans-24 & SelSSM-3L.
+              {arch?.totalNeurons ? `${arch.totalNeurons.toLocaleString("id-ID")} neuron aktif` : "797.223 neuron aktif"} ·{" "}
+              Bank Pasif: {arch?.passiveBankNeurons ?? 0} ({(arch?.activePct ?? 100).toFixed(0)}% komputasi aktif) ·{" "}
+              {arch?.totalSynapses ? `${(arch.totalSynapses / 1_000_000).toFixed(2)} juta sinaps` : "105,85 juta sinaps"} · Dual-CLS ActivePredictiveCortex + CTGW 6-Aliran.
             </p>
           </div>
           <div className="font-mono text-xs tabular-nums text-slate-700">
@@ -930,7 +887,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
           <div>
             <div className="font-sans text-slate-500">HierPC Z1-Z2-Z3</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {arch?.z1Dim ?? 640}·{arch?.z2Dim ?? 160}·{arch?.z3Dim ?? 96}
+              {arch?.z1Dim ?? 1024}·{arch?.z2Dim ?? 384}·{arch?.z3Dim ?? 192}
             </div>
           </div>
           <div>
@@ -940,25 +897,34 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
             </div>
           </div>
           <div>
-            <div className="font-sans text-slate-500">INT8 Micro</div>
+            <div className="font-sans text-slate-500">Neocortex (524K)</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {mem?.microcortexStored ?? 0}/{(mem?.microcortexCap ?? 262144).toLocaleString("id-ID")}
+              {mem?.neocortexStored ?? 0}/{(arch?.neocortexNeurons ?? 524288).toLocaleString("id-ID")}
             </div>
-            <div className="text-[10px] text-slate-500">q={mem?.microcortexQueries ?? 0}</div>
+            <div className="text-[10px] text-slate-500">sweep={mem?.neocortexSweeps ?? 0}</div>
           </div>
           <div>
-            <div className="font-sans text-slate-500">Ternary 2b</div>
+            <div className="font-sans text-slate-500">Hippocampus (262K)</div>
             <div className="mt-0.5 font-semibold text-slate-900">
-              {mem?.ternaryStored ?? 0}/{(mem?.ternaryCap ?? 524288).toLocaleString("id-ID")}
+              {mem?.hippoSheetStored ?? 0}/{(arch?.hippoSheetNeurons ?? 262144).toLocaleString("id-ID")}
             </div>
-            <div className="text-[10px] text-slate-500">q={mem?.ternaryQueries ?? 0}</div>
+            <div className="text-[10px] text-slate-500">sweep={mem?.hippoSheetSweeps ?? 0}</div>
           </div>
           <div>
-            <div className="font-sans text-slate-500">INT4 Bank</div>
-            <div className="mt-0.5 font-semibold text-slate-900">
-              {mem?.int4Concepts ?? 0} kb ({mem?.int4Stored ?? 0})
+            <div className="font-sans text-slate-500">Bank Pasif</div>
+            <div className="mt-0.5 font-semibold text-emerald-700">
+              {arch?.passiveBankNeurons ?? 0} (0 MB)
             </div>
-            <div className="text-[10px] text-slate-500">q={mem?.int4Queries ?? 0}</div>
+            <div className="text-[10px] text-slate-500">aktif={(arch?.activePct ?? 100).toFixed(0)}%</div>
+          </div>
+          <div>
+            <div className="font-sans text-slate-500">CTGW Workspace</div>
+            <div className="mt-0.5 truncate font-semibold text-cyan-800" title={state.ctgw?.dominantName ?? "Body/HierPC"}>
+              {state.ctgw?.dominantName ?? "Body/HierPC"}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              R={(state.ctgw?.kuramotoR ?? 0).toFixed(2)} · Ign={(state.ctgw?.globalIgnition ?? 0).toFixed(2)}
+            </div>
           </div>
           <div>
             <div className="font-sans text-slate-500">SelectiveSSM</div>
@@ -966,13 +932,6 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               {((mem?.ssmBytes ?? 33792) / 1024).toFixed(1)} KB
             </div>
             <div className="text-[10px] text-slate-500">step={mem?.ssmSteps ?? 0}</div>
-          </div>
-          <div>
-            <div className="font-sans text-slate-500">SDM-{mem?.sdmSlots ?? 2048}</div>
-            <div className="mt-0.5 font-semibold text-slate-900">
-              {mem ? `${mem.activeSlots}/${mem.sdmSlots}` : "0/2048"}
-            </div>
-            <div className="text-[10px] text-slate-500">q={mem?.totalQueries ?? 0}</div>
           </div>
           <div>
             <div className="font-sans text-slate-500">Planner</div>
@@ -1015,7 +974,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            Aturan ditulis ke graf kausal, slot FHRR ber-permutasi kedalaman, dan bank SDM-2048 yang juga di-query balik saat penalaran. Gunakan <span className="font-mono text-slate-700">itu</span> / <span className="font-mono text-slate-700">tadi</span> untuk merujuk entitas terakhir ({reasoning?.anaphoraRef ? <span className="font-mono font-semibold text-slate-900">{reasoning.anaphoraRef}</span> : "belum ada"}).
+            Aturan ditulis ke graf kausal terpadu dan slot FHRR ber-permutasi kedalaman untuk penalaran &amp; kontrafaktual. Gunakan <span className="font-mono text-slate-700">itu</span> / <span className="font-mono text-slate-700">tadi</span> untuk merujuk entitas terakhir ({reasoning?.anaphoraRef ? <span className="font-mono font-semibold text-slate-900">{reasoning.anaphoraRef}</span> : "belum ada"}).
           </p>
 
           <form onSubmit={handleTeachRule} className="space-y-3 border-t border-slate-100 pt-4">
@@ -1238,144 +1197,97 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Database className="h-4 w-4 text-cyan-600" />
-                  Uji Langsung Memori Sparse Delta (SDM-{mem?.sdmSlots ?? 2048})
+                  <Cpu className="h-4 w-4 text-cyan-600" />
+                  ActivePredictiveCortex Dual-CLS (786.432 Neuron Aktif · 0 Bank Pasif)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Menguji penulisan asosiatif O(1) (32 MB), pemanggilan kembali Recall@1, dan penimpaan nilai (overwrite) langsung pada mesin C++ tanpa Transformer.
+                  Mengganti seluruh bank statis (INT8/Ternary/INT4/SDM) dengan 2 lembar korteks prediktif aktif (Hippocampus 262K + Neocortex 524K, Krotov-Hopfield beta=34, konsolidasi SWR).
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <select
-                  value={sdmItems}
-                  onChange={(e) => setSdmItems(e.target.value)}
+                  value={acItems}
+                  onChange={(e) => setAcItems(e.target.value)}
                   className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 >
-                  <option value="512">512 item</option>
-                  <option value="1024">1024 item</option>
-                  <option value="2048">2048 item</option>
-                  <option value="4096">4096 item</option>
+                  <option value="4000">4.000 pola</option>
+                  <option value="8000">8.000 pola</option>
+                  <option value="15000">15.000 pola</option>
                 </select>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleSdmTest()}
-                  className="rounded-md bg-cyan-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+                  onClick={() => void handleActiveCortexTest()}
+                  className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
                 >
-                  Jalankan Uji
+                  Uji Active Cortex
                 </button>
               </div>
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 font-mono tabular-nums">
               <div>
-                <div className="font-sans text-slate-500">Total Write SDM</div>
-                <div className="mt-0.5 font-semibold text-slate-900">{mem?.totalWrites ?? 0}</div>
-              </div>
-              <div>
-                <div className="font-sans text-slate-500">Total Overwrite</div>
-                <div className="mt-0.5 font-semibold text-slate-900">{mem?.totalOverwrites ?? 0}</div>
-              </div>
-              <div>
-                <div className="font-sans text-slate-500">Bank Aktif</div>
+                <div className="font-sans text-slate-500">Neocortex 524K</div>
                 <div className="mt-0.5 font-semibold text-slate-900">
-                  {mem?.activeSlots ?? 0} / {mem?.sdmSlots ?? 2048}
+                  {mem?.neocortexStored ?? 0} pola ({mem?.neocortexConcepts ?? 0} kb)
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  E={(mem?.neocortexEnergy ?? 0).toFixed(2)} · res={(mem?.neocortexResidual ?? 0).toFixed(3)}
                 </div>
               </div>
               <div>
-                <div className="font-sans text-slate-500">Ukuran SDM</div>
+                <div className="font-sans text-slate-500">Hippocampus 262K</div>
                 <div className="mt-0.5 font-semibold text-slate-900">
-                  {((mem?.sdmBytes ?? 33554432) / (1024 * 1024)).toFixed(2)} MB
+                  {mem?.hippoSheetStored ?? 0} pola ({mem?.hippoSheetConcepts ?? 0} kb)
                 </div>
+                <div className="text-[10px] text-slate-500">
+                  q={mem?.hippoSheetQueries ?? 0} · w={mem?.hippoSheetWrites ?? 0}
+                </div>
+              </div>
+              <div>
+                <div className="font-sans text-slate-500">Last Event Recall</div>
+                <div className="mt-0.5 truncate font-semibold text-cyan-800">
+                  {mem?.lastEvPred || "-"}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  sim={(mem?.lastEvSim ?? 0).toFixed(3)}
+                </div>
+              </div>
+              <div>
+                <div className="font-sans text-slate-500">RAM Dual-CLS</div>
+                <div className="mt-0.5 font-semibold text-slate-900">
+                  {(((mem?.neocortexBytes ?? 0) + (mem?.hippoSheetBytes ?? 0)) / 1048576).toFixed(2)} MB
+                </div>
+                <div className="text-[10px] text-slate-500">pasif={arch?.passiveBankNeurons ?? 0}</div>
               </div>
             </div>
 
-            {sdmResult && (
-              <div className="mt-4 grid grid-cols-2 gap-4 rounded-md border border-cyan-200 bg-cyan-50/50 p-3.5 text-xs sm:grid-cols-4 font-mono tabular-nums">
+            {acResult && (
+              <div className="mt-4 grid grid-cols-2 gap-4 rounded-md border border-cyan-200 bg-cyan-50/50 p-3.5 text-xs sm:grid-cols-5 font-mono tabular-nums">
                 <div>
-                  <div className="font-sans text-slate-600">Recall@1 ({sdmResult.items})</div>
-                  <div className="mt-0.5 text-sm font-bold text-cyan-800">
-                    {sdmResult.recallPct.toFixed(2)}%
-                  </div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Overwrite</div>
-                  <div className="mt-0.5 text-sm font-bold text-cyan-800">
-                    {sdmResult.overwritePct.toFixed(2)}%
-                  </div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Latensi Tulis</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {sdmResult.avgWriteUs.toFixed(2)} µs/token
-                  </div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Slot Terpakai</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {sdmResult.activeSlots} / {mem?.sdmSlots ?? 2048}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Cpu className="h-4 w-4 text-cyan-600" />
-                  Uji INT8 Microcolumn Cortex ({(arch?.microcortexNeurons ?? 262144).toLocaleString("id-ID")} Neuron Nyata)
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  1.024 mikrokolom × 256 neuron INT8 × 128 dimensi (33,69 juta sinaps dalam 33,63 MB RAM). Menulis engram nyata dengan kuantisasi baris &amp; pencarian cepat probe-24.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <select
-                  value={mcItems}
-                  onChange={(e) => setMcItems(e.target.value)}
-                  className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
-                >
-                  <option value="10000">10.000 pola</option>
-                  <option value="25000">25.000 pola</option>
-                  <option value="50000">50.000 pola</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleMicrocortexTest()}
-                  className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  Uji INT8
-                </button>
-              </div>
-            </div>
-
-            {mcResult && (
-              <div className="mt-4 grid grid-cols-2 gap-4 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs sm:grid-cols-4 font-mono tabular-nums">
-                <div>
-                  <div className="font-sans text-slate-600">Clean@1 ({mcResult.stored})</div>
-                  <div className="mt-0.5 text-sm font-bold text-emerald-700">
-                    {mcResult.cleanPct.toFixed(2)}%
-                  </div>
+                  <div className="font-sans text-slate-600">Clean@1 ({acResult.stored})</div>
+                  <div className="mt-0.5 text-sm font-bold text-emerald-700">{acResult.cleanPct.toFixed(2)}%</div>
                 </div>
                 <div>
                   <div className="font-sans text-slate-600">Noisy@1 (σ=0.06)</div>
-                  <div className="mt-0.5 text-sm font-bold text-cyan-800">
-                    {mcResult.noisyPct.toFixed(2)}%
+                  <div className="mt-0.5 text-sm font-bold text-cyan-800">{acResult.noisyPct.toFixed(2)}%</div>
+                </div>
+                <div>
+                  <div className="font-sans text-slate-600">SWR Lossless</div>
+                  <div className="mt-0.5 text-sm font-bold text-emerald-700">
+                    {acResult.swrLosslessPct.toFixed(1)}% ({acResult.swrConsolidated})
                   </div>
                 </div>
                 <div>
-                  <div className="font-sans text-slate-600">Latensi Query</div>
+                  <div className="font-sans text-slate-600">Latensi Tulis / Settle</div>
                   <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {mcResult.avgQueryUs.toFixed(2)} µs/q
+                    {acResult.avgWriteUs.toFixed(1)} / {acResult.avgQueryUs.toFixed(1)} µs
                   </div>
                 </div>
                 <div>
-                  <div className="font-sans text-slate-600">Ukuran RAM</div>
+                  <div className="font-sans text-slate-600">RAM Dual-CLS</div>
                   <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {(mcResult.stateBytes / 1048576).toFixed(2)} MB
+                    {(acResult.stateBytes / 1048576).toFixed(2)} MB
                   </div>
                 </div>
               </div>
@@ -1387,58 +1299,64 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <Layers className="h-4 w-4 text-cyan-600" />
-                  Uji 2-Bit Ternary Bitplane Cortex ({(arch?.ternaryNeurons ?? 524288).toLocaleString("id-ID")} Neuron Nyata)
+                  Cortico-Thalamic Global Workspace (CTGW — 6 Aliran Terpadu)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Kernel bit-sliced <span className="font-mono">POPCOUNT</span> portabel (1.024×512 neuron), 67,24 juta sinaps dalam 17,03 MB RAM, terhubung closed-loop ke aksi &amp; familiaritas episodik.
+                  Kompetisi serentak 6 aliran (Body/HierPC, Neocortex-524K, Hippocampus-262K, Titans-WM, Causal/FHRR, Abstain-Gate) lewat sinkroni Kuramoto + ignisi GNW tanpa router switchboard.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <select
-                  value={tcItems}
-                  onChange={(e) => setTcItems(e.target.value)}
-                  className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
-                >
-                  <option value="15000">15.000 pola</option>
-                  <option value="50000">50.000 pola</option>
-                  <option value="75000">75.000 pola</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleTernaryTest()}
-                  className="rounded-md bg-cyan-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
-                >
-                  Uji Ternary
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCtgwTest()}
+                className="rounded-md bg-cyan-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-800 disabled:opacity-50"
+              >
+                Uji CTGW 6-Aliran
+              </button>
             </div>
 
-            {tcResult && (
+            {state.ctgw && (
+              <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 font-mono tabular-nums">
+                {state.ctgw.streams.map((s, idx) => (
+                  <div
+                    key={`${s.name}-${idx}`}
+                    className={`rounded border p-2.5 ${
+                      idx === state.ctgw?.dominantStream
+                        ? "border-cyan-400 bg-cyan-50/50"
+                        : "border-slate-200 bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans font-semibold text-slate-900">{s.name}</span>
+                      <span className="text-[10px] text-cyan-800">act={s.activation.toFixed(2)}</span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500">
+                      drv={s.drive.toFixed(2)} · φ={s.phase.toFixed(2)} {s.ignited ? "· IGNITED" : ""}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {ctgwResult && (
               <div className="mt-4 grid grid-cols-2 gap-4 rounded-md border border-cyan-200 bg-cyan-50/50 p-3.5 text-xs sm:grid-cols-4 font-mono tabular-nums">
                 <div>
-                  <div className="font-sans text-slate-600">Clean@1 ({tcResult.stored})</div>
+                  <div className="font-sans text-slate-600">Kasus Terpadu ({ctgwResult.streams} aliran)</div>
                   <div className="mt-0.5 text-sm font-bold text-emerald-700">
-                    {tcResult.cleanPct.toFixed(2)}%
+                    {ctgwResult.passedCases}/{ctgwResult.totalCases} ({ctgwResult.accPct.toFixed(1)}%)
                   </div>
                 </div>
                 <div>
-                  <div className="font-sans text-slate-600">Noisy@1 (σ=0.06)</div>
-                  <div className="mt-0.5 text-sm font-bold text-cyan-800">
-                    {tcResult.noisyPct.toFixed(2)}%
-                  </div>
+                  <div className="font-sans text-slate-600">Kuramoto R (Body)</div>
+                  <div className="mt-0.5 text-sm font-bold text-cyan-800">{ctgwResult.kuramotoBodyR.toFixed(3)}</div>
                 </div>
                 <div>
-                  <div className="font-sans text-slate-600">Latensi Query</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {tcResult.avgQueryUs.toFixed(2)} µs/q
-                  </div>
+                  <div className="font-sans text-slate-600">Kuramoto R (Abstain)</div>
+                  <div className="mt-0.5 text-sm font-bold text-slate-900">{ctgwResult.kuramotoAbstainR.toFixed(3)}</div>
                 </div>
                 <div>
-                  <div className="font-sans text-slate-600">Ukuran RAM</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">
-                    {(tcResult.stateBytes / 1048576).toFixed(2)} MB
-                  </div>
+                  <div className="font-sans text-slate-600">Waktu Settle 6 Kasus</div>
+                  <div className="mt-0.5 text-sm font-bold text-slate-900">{ctgwResult.msElapsed.toFixed(3)} ms</div>
                 </div>
               </div>
             )}
@@ -1449,30 +1367,11 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                   <BookOpen className="h-4 w-4 text-cyan-600" />
-                  Bank Pengetahuan Offline INT4 ({(arch?.int4Neurons ?? 262144).toLocaleString("id-ID")} Neuron · 18,3 MB)
+                  Ingesti &amp; Kueri Konsep Lokal (Dual-CLS Hippocampus ↔ Neocortex)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Simpan &amp; cari pasangan konsep → penjelasan 100% lokal (char n-gram + token bag ke INT4 packed + SDM-2048 + SelectiveSSM).
+                  Simpan &amp; cari pasangan konsep ke Hippocampus &amp; Neocortex aktif + SelectiveSSM + SelSSM-3L secara lokal.
                 </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <select
-                  value={int4Items}
-                  onChange={(e) => setInt4Items(e.target.value)}
-                  className="rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
-                >
-                  <option value="10000">10.000 pola</option>
-                  <option value="25000">25.000 pola</option>
-                  <option value="50000">50.000 pola</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleInt4Test()}
-                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  Uji INT4
-                </button>
               </div>
             </div>
 
@@ -1532,27 +1431,6 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 ) : (
                   <div className="text-slate-500">Belum ditemukan konsep cocok (sim={kbResult.sim.toFixed(3)}).</div>
                 )}
-              </div>
-            )}
-
-            {int4Result && (
-              <div className="mt-3 grid grid-cols-2 gap-4 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs sm:grid-cols-4 font-mono tabular-nums">
-                <div>
-                  <div className="font-sans text-slate-600">Clean@1 ({int4Result.stored})</div>
-                  <div className="mt-0.5 text-sm font-bold text-emerald-700">{int4Result.cleanPct.toFixed(2)}%</div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Noisy@1 (σ=0.06)</div>
-                  <div className="mt-0.5 text-sm font-bold text-cyan-800">{int4Result.noisyPct.toFixed(2)}%</div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Latensi Query</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">{int4Result.avgQueryUs.toFixed(2)} µs/q</div>
-                </div>
-                <div>
-                  <div className="font-sans text-slate-600">Ukuran RAM</div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900">{(int4Result.stateBytes / 1048576).toFixed(2)} MB</div>
-                </div>
               </div>
             )}
           </section>
@@ -1714,7 +1592,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                 <div className="mt-1 font-mono text-[10px] text-slate-500">{thinkResult.roles}</div>
                 {thinkResult.kbKey && (
                   <div className="mt-1.5 border-t border-cyan-200/70 pt-1.5 text-[11px] text-slate-700">
-                    Memori INT4 ({thinkResult.kbKey}, sim={thinkResult.kbSim.toFixed(2)}): {thinkResult.kbValue}
+                    Memori Dual-CLS ({thinkResult.kbKey}, sim={thinkResult.kbSim.toFixed(2)}): {thinkResult.kbValue}
                   </div>
                 )}
               </div>
@@ -1821,7 +1699,7 @@ export function ReasoningLabView({ state, onRefresh }: ReasoningLabViewProps) {
                   Terobosan Lab R33A–R33E (HierPC Z3 · Kuramoto · BG/CAN-20 · Do-Calculus · Titans-128T · SelSSM-3L)
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Uji langsung terobosan lintas-ilmu skala 250 MB (&gt;1,05 juta neuron nyata) tanpa Transformer atau template.
+                  Uji langsung terobosan lintas-ilmu skala 250 MB (797.223 neuron aktif, 0 bank pasif) tanpa Transformer atau template.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

@@ -124,6 +124,25 @@ export interface TraceSample {
   ne: number;
 }
 
+export interface CtgwStreamReport {
+  name: string;
+  drive: number;
+  activation: number;
+  phase: number;
+  ignited: boolean;
+  summary: string;
+}
+
+export interface CtgwState {
+  globalIgnition: number;
+  kuramotoR: number;
+  dominantStream: number;
+  dominantName: string;
+  abstained: boolean;
+  settles: number;
+  streams: CtgwStreamReport[];
+}
+
 export interface BrainState {
   ok: boolean;
   error?: string;
@@ -154,6 +173,7 @@ export interface BrainState {
   recalledCausal?: string[];
   trace: TraceSample[];
   architecture?: ArchitectureTelemetry;
+  ctgw?: CtgwState;
   memory?: MemoryTelemetry;
   brocaWernicke?: BrocaWernickeTelemetry;
   planner?: PlannerTelemetry;
@@ -177,6 +197,10 @@ export interface ArchitectureTelemetry {
   epropTimescales: number;
   alifEnabled?: boolean;
   corticalNeurons?: number;
+  neocortexNeurons?: number;
+  hippoSheetNeurons?: number;
+  passiveBankNeurons?: number;
+  activePct?: number;
   microcortexNeurons?: number;
   ternaryNeurons?: number;
   int4Neurons?: number;
@@ -187,6 +211,29 @@ export interface ArchitectureTelemetry {
 }
 
 export interface MemoryTelemetry {
+  neocortexNeurons?: number;
+  neocortexStored?: number;
+  neocortexBytes?: number;
+  neocortexWrites?: number;
+  neocortexQueries?: number;
+  neocortexSweeps?: number;
+  neocortexLastSim?: number;
+  neocortexLastVal?: number;
+  neocortexEnergy?: number;
+  neocortexResidual?: number;
+  neocortexConcepts?: number;
+  hippoSheetNeurons?: number;
+  hippoSheetStored?: number;
+  hippoSheetBytes?: number;
+  hippoSheetWrites?: number;
+  hippoSheetQueries?: number;
+  hippoSheetSweeps?: number;
+  hippoSheetLastSim?: number;
+  hippoSheetLastVal?: number;
+  hippoSheetEnergy?: number;
+  hippoSheetConcepts?: number;
+  lastEvPred?: string;
+  lastEvSim?: number;
   sdmSlots: number;
   sdmDim: number;
   sdmBytes: number;
@@ -637,6 +684,38 @@ export interface SelSsm3TestResponse {
   adjRepeatPct: number;
   vocabSize: number;
   stateBytes: number;
+  msElapsed: number;
+  error?: string;
+}
+
+export interface ActiveCortexTestResponse {
+  ok: boolean;
+  op: string;
+  totalNeurons: number;
+  hippoNeurons: number;
+  neocortexNeurons: number;
+  passiveNeurons: number;
+  totalSynapses: number;
+  stored: number;
+  cleanPct: number;
+  noisyPct: number;
+  swrConsolidated: number;
+  swrLosslessPct: number;
+  avgWriteUs: number;
+  avgQueryUs: number;
+  stateBytes: number;
+  error?: string;
+}
+
+export interface CtgwUnifiedTestResponse {
+  ok: boolean;
+  op: string;
+  streams: number;
+  passedCases: number;
+  totalCases: number;
+  accPct: number;
+  kuramotoBodyR: number;
+  kuramotoAbstainR: number;
   msElapsed: number;
   error?: string;
 }

@@ -101,7 +101,7 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
                 L4 / Z1 Sparse Cortical Columns ({z1Count} Neurons)
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Units 0–{sensorCount - 1} mirror multimodal topography; {sensorCount}–{z1Count - 1} enforce ALIF adaptive k-WTA competition fed by Active-Dendrite DrDAM (H={state.architecture?.hDim ?? 1536}, B={state.architecture?.dendriteBranches ?? 4}).
+                Units 0–{sensorCount - 1} mirror multimodal topography; {sensorCount}–{z1Count - 1} enforce ALIF adaptive k-WTA competition fed by Active-Dendrite DrDAM (H={state.architecture?.hDim ?? 2048}, B={state.architecture?.dendriteBranches ?? 4}).
               </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-xs text-slate-600 tabular-nums">
@@ -364,9 +364,77 @@ export function CorticalFieldView({ state }: CorticalFieldViewProps) {
         </section>
       </div>
 
-      {/* Dynamic NxN (20x20 CAN) Entorhinal Allocentric Cognitive Map */}
+      {/* Unified Cortico-Thalamic Global Workspace (CTGW) */}
+      {state.ctgw && (
+        <section className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Cortico-Thalamic Global Workspace (CTGW — 6 Concurrent Cognitive Streams)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Kuramoto phase synchrony + GNW non-linear ignition settling without switchboard if/else routing.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
+              <span className="text-slate-700">
+                Winner: <span className="font-semibold text-cyan-700">{state.ctgw.dominantName}</span>
+              </span>
+              <span className="text-slate-600">R={state.ctgw.kuramotoR.toFixed(3)}</span>
+              <span className="text-slate-600">Ign={state.ctgw.globalIgnition.toFixed(3)}</span>
+              <span className="text-slate-500">settles={state.ctgw.settles}</span>
+              {state.ctgw.abstained && (
+                <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  EP-ABSTAIN
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {state.ctgw.streams.map((s, idx) => {
+              const isDominant = idx === state.ctgw?.dominantStream;
+              return (
+                <div
+                  key={`${s.name}-${idx}`}
+                  className={`rounded border p-3 text-xs ${
+                    isDominant
+                      ? "border-cyan-500 bg-cyan-50/50"
+                      : "border-slate-200 bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-semibold text-slate-900">{s.name}</span>
+                    <span className={s.ignited ? "font-semibold text-cyan-700" : "text-slate-500"}>
+                      {s.ignited ? "IGNITED" : "sub-thr"}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-sm bg-slate-200">
+                    <div
+                      className={`h-full ${isDominant ? "bg-cyan-600" : "bg-slate-500"}`}
+                      style={{ width: `${Math.max(2, Math.min(100, s.activation * 100))}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-600 tabular-nums">
+                    <span>act={s.activation.toFixed(3)}</span>
+                    <span>drv={s.drive.toFixed(3)}</span>
+                    <span>φ={s.phase.toFixed(2)}</span>
+                  </div>
+                  {s.summary && (
+                    <div className="mt-1 truncate text-[11px] text-slate-600" title={s.summary}>
+                      {s.summary}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Dynamic NxN (24x24 CAN) Entorhinal Allocentric Cognitive Map */}
       {state.cognitiveMap && state.cognitiveMap.cells.length > 0 && (() => {
-        const mapSize = state.cognitiveMap.size || Math.round(Math.sqrt(state.cognitiveMap.cells.length)) || 20;
+        const mapSize = state.cognitiveMap.size || Math.round(Math.sqrt(state.cognitiveMap.cells.length)) || 24;
         return (
           <section className="rounded-lg border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">

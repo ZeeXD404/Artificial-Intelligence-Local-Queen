@@ -395,9 +395,11 @@ async function bootstrap() {
         res.json(data);
         return;
       }
-      if (op === "int4_test") {
-        const rawItems = Math.round(Number(req.body?.items ?? 25000));
-        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(60000, rawItems)) : 25000;
+      if (op === "int4_test" || op === "active_cortex_test") {
+        const defaultItems = op === "active_cortex_test" ? 8000 : 25000;
+        const maxItems = op === "active_cortex_test" ? 30000 : 60000;
+        const rawItems = Math.round(Number(req.body?.items ?? defaultItems));
+        const items = Number.isFinite(rawItems) ? Math.max(100, Math.min(maxItems, rawItems)) : defaultItems;
         const data = await bridge.send({ cmd: "reason_op", op, items });
         res.json(data);
         return;
@@ -480,7 +482,8 @@ async function bootstrap() {
         op === "bg_can_test" ||
         op === "do_calculus_test" ||
         op === "titans128_test" ||
-        op === "selssm3_test"
+        op === "selssm3_test" ||
+        op === "ctgw_unified_test"
       ) {
         const data = await bridge.send({ cmd: "reason_op", op });
         res.json(data);
